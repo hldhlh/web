@@ -6,6 +6,7 @@ on:
   workflow_dispatch:
 
 permissions:
+  actions: read
   contents: read
   pages: write
   id-token: write
@@ -39,16 +40,50 @@ jobs:
           npm run check
 
       - name: Configure Pages
-        uses: actions/configure-pages@v5
+        uses: actions/configure-pages@v6.0.0
 
       - name: Upload Pages artifact
-        uses: actions/upload-pages-artifact@v4
+        id: pages-artifact
+        uses: actions/upload-pages-artifact@v5.0.0
         with:
+          name: github-pages-${{ github.run_attempt }}
           path: _site
+
+      - name: Wait for the Pages artifact to become visible
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PAGES_ARTIFACT_ID: ${{ steps.pages-artifact.outputs.artifact_id }}
+          PAGES_ARTIFACT_NAME: github-pages-${{ github.run_attempt }}
+        run: |
+          node --input-type=module <<'NODE'
+          import { setTimeout } from 'node:timers/promises';
+
+          const { GITHUB_API_URL, GITHUB_REPOSITORY, GITHUB_RUN_ID,
+            GITHUB_TOKEN, PAGES_ARTIFACT_ID, PAGES_ARTIFACT_NAME } = process.env;
+          if (!PAGES_ARTIFACT_ID) throw new Error('Pages artifact upload did not return an ID');
+          const url = new URL(`${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/artifacts`);
+          url.searchParams.set('name', PAGES_ARTIFACT_NAME);
+          for (let attempt = 0; attempt < 12; attempt++) {
+            const response = await fetch(url, {
+              headers: { Authorization: `Bearer ${GITHUB_TOKEN}`, Accept: 'application/vnd.github+json' },
+              signal: AbortSignal.timeout(10_000)
+            }).catch(() => null);
+            if (response?.ok) {
+              const { artifacts } = await response.json();
+              if (artifacts.some(artifact => String(artifact.id) === PAGES_ARTIFACT_ID && !artifact.expired)) break;
+            } else if (response && (response.status === 401 || response.status === 403)) {
+              throw new Error(`GitHub rejected the Pages artifact lookup (HTTP ${response.status})`);
+            }
+            if (attempt === 11) throw new Error(`Pages artifact ${PAGES_ARTIFACT_NAME} did not become visible`);
+            await setTimeout(3000);
+          }
+          NODE
 
       - name: Deploy to GitHub Pages
         id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5.0.1
+        with:
+          artifact_name: github-pages-${{ github.run_attempt }}
 
       - name: Notify connected Auto Office clients
         env:
