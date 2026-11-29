@@ -678,6 +678,7 @@
   "apps/svg/index.html",
   "apps/thought-matrix/icon.svg",
   "apps/thought-matrix/index.html",
+  "apps/thought-matrix/copy-tree.mjs",
   "apps/todo/icon.svg",
   "apps/todo/index.html",
   "apps/todo/tailwind.min.css",

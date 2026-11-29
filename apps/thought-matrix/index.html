@@ -250,6 +250,8 @@
             pointer-events: none;
             transition: opacity 0.2s cubic-bezier(0.2, 1, 0.3, 1), transform 0.2s cubic-bezier(0.2, 1, 0.3, 1);
             min-width: 180px;
+            max-height: calc(100dvh - 16px);
+            overflow-y: auto;
         }
 
         .minimal-menu.show {
@@ -274,6 +276,20 @@
             background: rgba(255, 255, 255, 0.05);
             color: var(--primary);
         }
+
+        #menuCopy {
+            width: 100%;
+            border: 0;
+            background-color: transparent;
+            font-family: inherit;
+            text-align: left;
+        }
+
+        #menuCopy:hover, #menuCopy:focus-visible {
+            background-color: var(--control-hover);
+        }
+
+        #menuCopy[hidden] { display: none; }
 
         .menu-item svg {
             width: 16px;
@@ -994,6 +1010,25 @@
         [data-theme="light"] .fab-container .theme-toggle .moon-icon { display: block; }
         .toolbar-btn svg, .menu-item svg { display: block; flex: none; stroke-width: 1.75; }
         .menu-item:hover svg { transform: none; }
+        .copy-status {
+            position: fixed;
+            bottom: calc(28px + env(safe-area-inset-bottom));
+            left: 50%;
+            transform: translateX(-50%);
+            z-index: 10100;
+            width: max-content;
+            max-width: calc(100vw - 40px);
+            box-sizing: border-box;
+            padding: 8px 14px;
+            border: 1px solid var(--control-border);
+            border-radius: 10px;
+            background: var(--control-surface);
+            color: var(--control-ink);
+            font-size: 14px;
+            pointer-events: none;
+        }
+        .copy-status:empty { opacity: 0; }
+
         .conn-label { letter-spacing: 0.02em; text-shadow: none; }
         .connection-group:hover .conn-label { filter: none; }
         @media (prefers-reduced-motion: reduce) {
@@ -1119,7 +1154,7 @@
         </div>
     </div>
 
-    <div id="minimalMenu" class="minimal-menu">
+    <div id="minimalMenu" class="minimal-menu" inert>
         <div class="menu-item" id="menuEdit">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
                 stroke-linejoin="round">
@@ -1136,6 +1171,14 @@
             </svg>
             连接
         </div>
+        <button type="button" class="menu-item" id="menuCopy" title="复制当前节点及其子节点的纯文本树">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
+                stroke-linejoin="round" aria-hidden="true">
+                <rect x="8" y="8" width="12" height="12" rx="2"></rect>
+                <path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"></path>
+            </svg>
+            复制
+        </button>
         <div class="menu-item" id="menuDelete">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
                 stroke-linejoin="round">
@@ -1160,6 +1203,7 @@
             <div class="color-dot bg-c9" data-color="c9"></div>
         </div>
     </div>
+    <div id="copyStatus" class="copy-status" role="status"></div>
 
     <script>
         const themeButton = document.getElementById('btnTheme');
@@ -1177,6 +1221,8 @@
         });
     </script>
     <script type="module">
+        import { formatNodeTree } from './copy-tree.mjs';
+
         const SUPABASE_URL = 'https://fmxddvjgkykuqwmasigo.supabase.co';
         const SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImZteGRkdmpna3lrdXF3bWFzaWdvIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NDQwNDMzMjcsImV4cCI6MjA1OTYxOTMyN30.XCU4-03oajGh6M2-PNiBotCZSIDn_nJXkIC0Thjjfqo';
         const _client = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
@@ -2156,16 +2202,59 @@
             }
         };
 
+        let copyStatusTimer;
+        async function copyNodeTree(rootId) {
+            const nodes = Array.from(DOM.content.querySelectorAll('.tag'), node => ({
+                id: node.id,
+                text: node.querySelector('span').textContent,
+                x: Number(node.dataset.x),
+                y: Number(node.dataset.y)
+            }));
+            const text = formatNodeTree(rootId, nodes, State.connections);
+
+            let copied = false;
+            if (navigator.clipboard?.writeText) {
+                try {
+                    await navigator.clipboard.writeText(text);
+                    copied = true;
+                } catch {
+                    // Some browsers block the Clipboard API; try the selection-based fallback.
+                }
+            }
+            if (!copied) {
+                const field = document.createElement('textarea');
+                field.value = text;
+                field.readOnly = true;
+                field.style.cssText = 'position:fixed;left:0;bottom:0;opacity:0;pointer-events:none';
+                document.body.append(field);
+                field.focus({ preventScroll: true });
+                field.select();
+                try {
+                    copied = document.execCommand('copy');
+                } catch {
+                    // The status below reports a browser restriction.
+                } finally {
+                    field.remove();
+                }
+            }
+
+            const status = document.getElementById('copyStatus');
+            clearTimeout(copyStatusTimer);
+            status.textContent = copied ? '已复制纯文本树' : '复制失败，请检查剪贴板权限';
+            copyStatusTimer = setTimeout(() => { status.textContent = ''; }, 2600);
+        }
+
         const Menu = {
             show(x, y, entity, type = 'node') {
                 this.contextEntity = entity;
                 this.contextType = type;
                 State.interaction.menuSpacePos = screenToSpace(x, y);
-                DOM.menu.style.left = `${Math.min(x, window.innerWidth - 200)}px`;
-                DOM.menu.style.top = `${Math.min(y, window.innerHeight - 250)}px`;
-                DOM.menu.classList.add('show');
 
                 document.getElementById('menuConnect').style.display = type === 'node' ? 'flex' : 'none';
+                document.getElementById('menuCopy').hidden = type !== 'node';
+                this.position(x, y);
+                DOM.menu.inert = false;
+                DOM.menu.classList.add('show');
 
                 // Mark current color
                 DOM.menu.querySelectorAll('.color-dot').forEach(dot => {
@@ -2188,15 +2277,20 @@
             },
             hide() {
                 DOM.menu.classList.remove('show');
+                DOM.menu.inert = true;
                 this.contextEntity = null;
                 this.contextType = null;
                 State.interaction.menuSpacePos = null;
             },
+            position(x, y) {
+                const margin = 8;
+                DOM.menu.style.left = `${Math.max(margin, Math.min(x, window.innerWidth - DOM.menu.offsetWidth - margin))}px`;
+                DOM.menu.style.top = `${Math.max(margin, Math.min(y, window.innerHeight - DOM.menu.offsetHeight - margin))}px`;
+            },
             updatePosition() {
                 if (!DOM.menu.classList.contains('show') || !State.interaction.menuSpacePos) return;
                 const pos = spaceToScreen(State.interaction.menuSpacePos.x, State.interaction.menuSpacePos.y);
-                DOM.menu.style.left = `${Math.min(pos.x, window.innerWidth - 200)}px`;
-                DOM.menu.style.top = `${Math.min(pos.y, window.innerHeight - 250)}px`;
+                this.position(pos.x, pos.y);
             },
             async changeColor(color) {
                 const entity = this.contextEntity;
@@ -2948,6 +3042,12 @@
                     State.interaction.linkingFrom = node;
                 }
                 Menu.hide();
+            });
+            document.getElementById('menuCopy').addEventListener('click', () => {
+                const node = Menu.contextEntity;
+                if (!node || Menu.contextType !== 'node') return;
+                Menu.hide();
+                void copyNodeTree(node.id);
             });
             document.getElementById('menuDelete').addEventListener('click', async () => {
                 const entity = Menu.contextEntity;
