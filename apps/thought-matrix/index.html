@@ -1346,9 +1346,10 @@
                 this.set('syncing');
                 try {
                     const [nodesResult, connsResult] = await Promise.all([
-                        _client.from('canvas_nodes').select('id,text,x,y,color,bold,italic'),
-                        _client.from('canvas_connections').select('id,from_id,to_id,label,color')
+                        readCanvasRows('canvas_nodes', 'id,text,x,y,color,bold,italic'),
+                        readCanvasRows('canvas_connections', 'id,from_id,to_id,label,color')
                     ]);
+                    if (nodesResult.error || connsResult.error) throw nodesResult.error || connsResult.error;
                     const nodes = nodesResult.data;
                     const conns = connsResult.data;
 
@@ -1487,12 +1488,13 @@
                 const node = document.createElement('div');
                 node.id = id || crypto.randomUUID();
                 node.className = 'tag';
-                node.innerHTML = `<span>${text}</span><div class="tag-add-btn"><svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="6" y1="2" x2="6" y2="10"></line><line x1="2" y1="6" x2="10" y2="6"></line></svg></div>`;
+                node.innerHTML = `<span></span><div class="tag-add-btn"><svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="6" y1="2" x2="6" y2="10"></line><line x1="2" y1="6" x2="10" y2="6"></line></svg></div>`;
                 node.style.left = `${x}px`;
                 node.style.top = `${y}px`;
                 node.dataset.x = x; node.dataset.y = y;
 
                 const span = node.querySelector('span');
+                span.textContent = text;
                 if (bold) span.style.fontWeight = 'bold';
                 if (italic) span.style.fontStyle = 'italic';
 
@@ -2388,14 +2390,31 @@
             }, 10);
         }
 
+        // A single PostgREST response can truncate large boards. Use the same
+        // stable ID ordering for initial load and Realtime reconciliation.
+        async function readCanvasRows(table, columns) {
+            const data = [];
+            let lastId;
+            while (true) {
+                let query = _client.from(table).select(columns, lastId ? {} : { count: 'exact' }).order('id').limit(1000);
+                if (lastId) query = query.gt('id', lastId);
+                const result = await query;
+                if (result.error) return result;
+                if (!result.data.length) return { data };
+                data.push(...result.data);
+                if (!lastId && result.count === data.length) return { data };
+                lastId = result.data.at(-1).id;
+            }
+        }
+
         async function loadCanvasSnapshot() {
             let nodesResult;
             let connsResult;
             let viewResult;
             try {
                 [nodesResult, connsResult, viewResult] = await Promise.all([
-                    _client.from('canvas_nodes').select('id,text,x,y,color,bold,italic'),
-                    _client.from('canvas_connections').select('id,from_id,to_id,label,color'),
+                    readCanvasRows('canvas_nodes', 'id,text,x,y,color,bold,italic'),
+                    readCanvasRows('canvas_connections', 'id,from_id,to_id,label,color'),
                     _client.from('canvas_state').select('x,y,scale').eq('id', 1).single()
                 ]);
             } catch (error) {
