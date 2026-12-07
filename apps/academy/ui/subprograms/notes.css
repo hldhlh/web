@@ -342,77 +342,295 @@
             background: var(--highlight);
         }
 
-        /* WEBAPP 小程序容器样式 */
+        /* WEBAPP 小程序容器与内嵌应用高美学主题（通透层次单色 + 四款主题色 + 浅/深色切换） */
         .webapp-container {
-            margin: 18px 0 15px;
-            padding: 15px;
-            background: rgba(95, 179, 255, 0.05);
-            border: 1px dashed var(--border);
-            border-radius: 6px;
+            --wa-canvas: #f4f8f7;
+            --wa-header-bg: #ffffff;
+            --wa-card: #ffffff;
+            --wa-field: #f4f6f8;
+            --wa-field-focus: #ffffff;
+            --wa-line: rgba(15, 23, 42, 0.08);
+            --wa-text: #14181f;
+            --wa-label: #475467;
+            --wa-muted: #7c8798;
+            --wa-control-bg: #f1f3f7;
+            --wa-control-hover: #e6eaf1;
+            --wa-accent: #0d9488;
+            --wa-accent-hover: #0b7c72;
+            --wa-accent-soft: #edf9f7;
+            --wa-accent-border: #a6e3db;
+            --wa-accent-ring: rgba(13, 148, 136, 0.16);
+            --wa-card-shadow: 0 2px 10px -4px rgba(15, 23, 42, 0.06);
+
+            margin: 16px 0 14px;
+            padding: 0;
+            background: var(--wa-canvas);
+            border: 1px solid var(--wa-line);
+            border-radius: 18px;
             position: relative;
-            min-height: 40px;
+            min-height: 44px;
             width: 100%;
             max-width: 100%;
             box-sizing: border-box;
-            overflow: visible;
+            overflow: hidden;
+            white-space: normal;
+            box-shadow: var(--wa-card-shadow);
+        }
+
+        .webapp-container[data-wa-mode="dark"] {
+            --wa-canvas: #111419;
+            --wa-header-bg: #171b22;
+            --wa-card: #1b2029;
+            --wa-field: #12161d;
+            --wa-field-focus: #161b24;
+            --wa-line: rgba(255, 255, 255, 0.08);
+            --wa-text: #f3f5f8;
+            --wa-label: #c3cbd8;
+            --wa-muted: #8490a3;
+            --wa-control-bg: rgba(255, 255, 255, 0.06);
+            --wa-control-hover: rgba(255, 255, 255, 0.12);
+            --wa-card-shadow: 0 4px 16px -6px rgba(0, 0, 0, 0.36);
+        }
+
+        .webapp-container[data-wa-accent="blue"] {
+            --wa-canvas: #f4f7fc;
+            --wa-accent: #3b82f6;
+            --wa-accent-hover: #2563eb;
+            --wa-accent-soft: #eff6ff;
+            --wa-accent-border: #bfdbfe;
+            --wa-accent-ring: rgba(59, 130, 246, 0.16);
+        }
+
+        .webapp-container[data-wa-accent="indigo"] {
+            --wa-canvas: #f6f5fc;
+            --wa-accent: #7c5cfc;
+            --wa-accent-hover: #6743f5;
+            --wa-accent-soft: #f4f1ff;
+            --wa-accent-border: #cfc2ff;
+            --wa-accent-ring: rgba(124, 92, 252, 0.16);
+        }
+
+        .webapp-container[data-wa-accent="amber"] {
+            --wa-canvas: #fbf6f5;
+            --wa-accent: #e86a58;
+            --wa-accent-hover: #d85543;
+            --wa-accent-soft: #fff2ef;
+            --wa-accent-border: #fcc9c1;
+            --wa-accent-ring: rgba(232, 106, 88, 0.16);
+        }
+
+        .webapp-container[data-wa-mode="dark"][data-wa-accent="jade"] {
+            --wa-canvas: #101515;
+            --wa-accent: #2dd4bf;
+            --wa-accent-hover: #5eead4;
+            --wa-accent-soft: rgba(45, 212, 191, 0.12);
+            --wa-accent-border: rgba(45, 212, 191, 0.34);
+            --wa-accent-ring: rgba(45, 212, 191, 0.2);
+        }
+
+        .webapp-container[data-wa-mode="dark"][data-wa-accent="blue"] {
+            --wa-canvas: #10141b;
+            --wa-accent: #60a5fa;
+            --wa-accent-hover: #93c5fd;
+            --wa-accent-soft: rgba(96, 165, 250, 0.13);
+            --wa-accent-border: rgba(96, 165, 250, 0.36);
+            --wa-accent-ring: rgba(96, 165, 250, 0.2);
+        }
+
+        .webapp-container[data-wa-mode="dark"][data-wa-accent="indigo"] {
+            --wa-canvas: #13131b;
+            --wa-accent: #a78bfa;
+            --wa-accent-hover: #c4b5fd;
+            --wa-accent-soft: rgba(167, 139, 250, 0.14);
+            --wa-accent-border: rgba(167, 139, 250, 0.36);
+            --wa-accent-ring: rgba(167, 139, 250, 0.22);
+        }
+
+        .webapp-container[data-wa-mode="dark"][data-wa-accent="amber"] {
+            --wa-canvas: #171313;
+            --wa-accent: #fb8e7f;
+            --wa-accent-hover: #fda89c;
+            --wa-accent-soft: rgba(251, 142, 127, 0.14);
+            --wa-accent-border: rgba(251, 142, 127, 0.36);
+            --wa-accent-ring: rgba(251, 142, 127, 0.22);
         }
 
         .webapp-container.webapp-active {
-            background: rgba(95, 179, 255, 0.08);
-            border-style: solid;
-            border-color: var(--highlight);
-            box-shadow: 0 0 8px rgba(95, 179, 255, 0.2);
+            background: var(--wa-canvas);
+            border: 1px solid var(--wa-line);
+            box-shadow: var(--wa-card-shadow);
             padding: 0;
         }
 
-        .webapp-container::before {
-            content: '小程序';
-            position: absolute;
-            top: -12px;
-            left: 18px;
-            display: block;
-            background-color: var(--bg);
-            background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='13' height='13' viewBox='0 0 24 24' fill='none' stroke='%235fb3ff' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='3' y='3' width='7' height='7' rx='1.5'/%3E%3Crect x='14' y='3' width='7' height='7' rx='1.5'/%3E%3Crect x='3' y='14' width='7' height='7' rx='1.5'/%3E%3Crect x='14' y='14' width='7' height='7' rx='1.5'/%3E%3C/svg%3E");
-            background-repeat: no-repeat;
-            background-position: 10px center;
-            padding: 0 12px 0 30px;
-            font-size: 12px;
-            line-height: 22px;
-            color: var(--highlight);
-            letter-spacing: 0.5px;
-            z-index: 3;
+        /* 小程序标题栏 */
+        .webapp-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            min-height: 46px;
+            padding: 7px 12px 7px 14px;
+            background: var(--wa-header-bg);
+            border-bottom: 1px solid var(--wa-line);
+            user-select: none;
+        }
+
+        .webapp-header__title {
+            display: inline-flex;
+            align-items: center;
+            gap: 7px;
+            font-size: 12.5px;
+            font-weight: 600;
+            color: var(--wa-label);
+            letter-spacing: 0.02em;
             white-space: nowrap;
+        }
+
+        .webapp-header__icon {
+            width: 15px;
+            height: 15px;
+            color: var(--wa-accent);
+            stroke: currentColor;
+            stroke-width: 2.1;
+            stroke-linecap: round;
+            stroke-linejoin: round;
+            fill: none;
+            flex: 0 0 15px;
+        }
+
+        .webapp-controls {
+            display: inline-flex;
+            align-items: center;
+            gap: 10px;
+            flex: 0 0 auto;
+        }
+
+        .webapp-swatches {
+            display: inline-flex;
+            align-items: center;
+            gap: 9px;
+            padding: 5px 10px;
+            border-radius: 999px;
+            background: var(--wa-control-bg);
+        }
+
+        .webapp-swatch {
+            position: relative;
+            width: 14px;
+            height: 14px;
+            padding: 0;
+            border: 0;
+            border-radius: 50%;
+            background: transparent;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            cursor: pointer;
+            transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 160ms ease;
+        }
+
+        /* 扩展透明触控热区，保持圆点精致轻盈 */
+        .webapp-swatch::before {
+            content: "";
+            position: absolute;
+            inset: -13px -4px;
+        }
+
+        .webapp-swatch__fill {
+            width: 100%;
+            height: 100%;
+            border-radius: 50%;
+            display: block;
             pointer-events: none;
+            box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.35);
+        }
+
+        .webapp-swatch[data-wa-accent="blue"] .webapp-swatch__fill { background: #3b82f6; }
+        .webapp-swatch[data-wa-accent="jade"] .webapp-swatch__fill { background: #0d9488; }
+        .webapp-swatch[data-wa-accent="indigo"] .webapp-swatch__fill { background: #7c5cfc; }
+        .webapp-swatch[data-wa-accent="amber"] .webapp-swatch__fill { background: #e86a58; }
+
+        .webapp-swatch.is-active[data-wa-accent="blue"] { box-shadow: 0 0 0 2px var(--wa-header-bg), 0 0 0 3.5px #3b82f6; }
+        .webapp-swatch.is-active[data-wa-accent="jade"] { box-shadow: 0 0 0 2px var(--wa-header-bg), 0 0 0 3.5px #0d9488; }
+        .webapp-swatch.is-active[data-wa-accent="indigo"] { box-shadow: 0 0 0 2px var(--wa-header-bg), 0 0 0 3.5px #7c5cfc; }
+        .webapp-swatch.is-active[data-wa-accent="amber"] { box-shadow: 0 0 0 2px var(--wa-header-bg), 0 0 0 3.5px #e86a58; }
+
+        .webapp-container[data-wa-mode="dark"] .webapp-swatch.is-active[data-wa-accent="blue"] { box-shadow: 0 0 0 2px var(--wa-header-bg), 0 0 0 3.5px #60a5fa; }
+        .webapp-container[data-wa-mode="dark"] .webapp-swatch.is-active[data-wa-accent="jade"] { box-shadow: 0 0 0 2px var(--wa-header-bg), 0 0 0 3.5px #2dd4bf; }
+        .webapp-container[data-wa-mode="dark"] .webapp-swatch.is-active[data-wa-accent="indigo"] { box-shadow: 0 0 0 2px var(--wa-header-bg), 0 0 0 3.5px #a78bfa; }
+        .webapp-container[data-wa-mode="dark"] .webapp-swatch.is-active[data-wa-accent="amber"] { box-shadow: 0 0 0 2px var(--wa-header-bg), 0 0 0 3.5px #fb8e7f; }
+
+        .webapp-swatch:hover {
+            transform: scale(1.16);
+        }
+
+        .webapp-swatch:focus-visible,
+        .webapp-mode-btn:focus-visible {
+            outline: 2px solid var(--wa-accent);
+            outline-offset: 3px;
+        }
+
+        .webapp-divider {
+            width: 1px;
+            height: 14px;
+            background: var(--wa-line);
+            flex: 0 0 1px;
+        }
+
+        .webapp-mode-btn {
+            position: relative;
+            width: 30px;
+            height: 30px;
+            padding: 0;
+            border: 0;
+            border-radius: 50%;
+            background: var(--wa-control-bg);
+            color: var(--wa-text);
+            display: inline-grid;
+            place-items: center;
+            cursor: pointer;
+            transition: background-color 160ms ease, transform 120ms ease;
+        }
+
+        .webapp-mode-btn::before {
+            content: "";
+            position: absolute;
+            inset: -7px;
+        }
+
+        .webapp-mode-btn svg {
+            width: 15px;
+            height: 15px;
+            display: block;
+            transition: transform 220ms ease;
+        }
+
+        .webapp-container[data-wa-mode="dark"] .webapp-mode-btn svg {
+            transform: rotate(180deg);
+        }
+
+        .webapp-mode-btn:hover {
+            background: var(--wa-control-hover);
+        }
+
+        .webapp-mode-btn:active {
+            transform: scale(0.94);
         }
 
         /* WEBAPP 内容隔离包装器 */
         .webapp-isolate {
-            /* 重置所有继承的样式 */
             all: initial;
-
-            /* 重新设置必要的基础样式 */
             display: block;
             position: relative;
-
-            /* 确保使用标准盒模型 */
             box-sizing: border-box;
-
-            /* 重置字体和文本样式 */
-            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+            font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", sans-serif;
             font-size: 16px;
             line-height: 1.5;
-            color: var(--text);
-
-            /* 重置背景 */
-            background: var(--panel-bg);
-
-            /* 确保内容可见 */
             overflow: auto;
-
-            /* 1:1 显示 - 不缩放 */
             width: 100%;
             max-width: 100%;
-            min-height: 40px;
+            min-height: 44px;
+            -webkit-font-smoothing: antialiased;
         }
 
         /* 重置 WEBAPP 内部所有元素的样式继承 */
@@ -437,6 +655,261 @@
         .webapp-isolate svg {
             all: revert;
             box-sizing: border-box;
+        }
+
+        /* 统一美化内嵌小程序：纯粹通透的层次单色，无任何渐变 */
+        .webapp-container.webapp-active .webapp-isolate[data-webapp-scope] {
+            --wa-canvas: #f4f8f7;
+            --wa-card: #ffffff;
+            --wa-field: #f4f6f8;
+            --wa-field-focus: #ffffff;
+            --wa-line: rgba(15, 23, 42, 0.08);
+            --wa-text: #14181f;
+            --wa-label: #475467;
+            --wa-muted: #7c8798;
+            --wa-accent: #0d9488;
+            --wa-accent-hover: #0b7c72;
+            --wa-accent-soft: #edf9f7;
+            --wa-accent-border: #a6e3db;
+            --wa-accent-ring: rgba(13, 148, 136, 0.16);
+            --wa-inner-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+
+            display: flex;
+            justify-content: center;
+            padding: 20px 16px;
+            margin: 0;
+            background: var(--wa-canvas);
+            color: var(--wa-text);
+            font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", sans-serif;
+        }
+
+        .webapp-container.webapp-active[data-wa-accent="blue"] .webapp-isolate[data-webapp-scope] {
+            --wa-canvas: #f4f7fc;
+            --wa-accent: #3b82f6;
+            --wa-accent-hover: #2563eb;
+            --wa-accent-soft: #eff6ff;
+            --wa-accent-border: #bfdbfe;
+            --wa-accent-ring: rgba(59, 130, 246, 0.16);
+        }
+
+        .webapp-container.webapp-active[data-wa-accent="indigo"] .webapp-isolate[data-webapp-scope] {
+            --wa-canvas: #f6f5fc;
+            --wa-accent: #7c5cfc;
+            --wa-accent-hover: #6743f5;
+            --wa-accent-soft: #f4f1ff;
+            --wa-accent-border: #cfc2ff;
+            --wa-accent-ring: rgba(124, 92, 252, 0.16);
+        }
+
+        .webapp-container.webapp-active[data-wa-accent="amber"] .webapp-isolate[data-webapp-scope] {
+            --wa-canvas: #fbf6f5;
+            --wa-accent: #e86a58;
+            --wa-accent-hover: #d85543;
+            --wa-accent-soft: #fff2ef;
+            --wa-accent-border: #fcc9c1;
+            --wa-accent-ring: rgba(232, 106, 88, 0.16);
+        }
+
+        .webapp-container.webapp-active[data-wa-mode="dark"] .webapp-isolate[data-webapp-scope] {
+            --wa-canvas: #101515;
+            --wa-card: #191f22;
+            --wa-field: #121719;
+            --wa-field-focus: #161c1f;
+            --wa-line: rgba(255, 255, 255, 0.08);
+            --wa-text: #f3f5f8;
+            --wa-label: #c3cbd8;
+            --wa-muted: #8490a3;
+            --wa-accent: #2dd4bf;
+            --wa-accent-hover: #5eead4;
+            --wa-accent-soft: rgba(45, 212, 191, 0.12);
+            --wa-accent-border: rgba(45, 212, 191, 0.34);
+            --wa-accent-ring: rgba(45, 212, 191, 0.2);
+            --wa-inner-shadow: 0 2px 10px -4px rgba(0, 0, 0, 0.32);
+
+            background: var(--wa-canvas);
+        }
+
+        .webapp-container.webapp-active[data-wa-mode="dark"][data-wa-accent="blue"] .webapp-isolate[data-webapp-scope] {
+            --wa-canvas: #10141b;
+            --wa-card: #181e28;
+            --wa-field: #12161e;
+            --wa-field-focus: #161c26;
+            --wa-accent: #60a5fa;
+            --wa-accent-hover: #93c5fd;
+            --wa-accent-soft: rgba(96, 165, 250, 0.13);
+            --wa-accent-border: rgba(96, 165, 250, 0.36);
+            --wa-accent-ring: rgba(96, 165, 250, 0.2);
+        }
+
+        .webapp-container.webapp-active[data-wa-mode="dark"][data-wa-accent="indigo"] .webapp-isolate[data-webapp-scope] {
+            --wa-canvas: #13131b;
+            --wa-card: #1b1b27;
+            --wa-field: #14141e;
+            --wa-field-focus: #191926;
+            --wa-accent: #a78bfa;
+            --wa-accent-hover: #c4b5fd;
+            --wa-accent-soft: rgba(167, 139, 250, 0.14);
+            --wa-accent-border: rgba(167, 139, 250, 0.36);
+            --wa-accent-ring: rgba(167, 139, 250, 0.22);
+        }
+
+        .webapp-container.webapp-active[data-wa-mode="dark"][data-wa-accent="amber"] .webapp-isolate[data-webapp-scope] {
+            --wa-canvas: #171313;
+            --wa-card: #221c1c;
+            --wa-field: #181313;
+            --wa-field-focus: #1e1818;
+            --wa-accent: #fb8e7f;
+            --wa-accent-hover: #fda89c;
+            --wa-accent-soft: rgba(251, 142, 127, 0.14);
+            --wa-accent-border: rgba(251, 142, 127, 0.36);
+            --wa-accent-ring: rgba(251, 142, 127, 0.22);
+        }
+
+        .webapp-container.webapp-active .webapp-isolate[data-webapp-scope] .card {
+            width: 100%;
+            max-width: 440px;
+            padding: 20px 22px;
+            background: var(--wa-card);
+            border: 1px solid var(--wa-line);
+            border-radius: 16px;
+            box-shadow: var(--wa-inner-shadow);
+            color: var(--wa-text);
+        }
+
+        .webapp-container.webapp-active .webapp-isolate[data-webapp-scope] .grid {
+            display: grid;
+            grid-template-columns: minmax(76px, auto) minmax(0, 1fr) 26px;
+            gap: 10px 12px;
+            align-items: center;
+            font-size: 15px;
+        }
+
+        .webapp-container.webapp-active .webapp-isolate[data-webapp-scope] label {
+            color: var(--wa-label);
+            font-size: 14.5px;
+            font-weight: 500;
+            letter-spacing: -0.01em;
+            line-height: 1.4;
+        }
+
+        .webapp-container.webapp-active .webapp-isolate[data-webapp-scope] .grid > label:first-of-type {
+            color: var(--wa-accent);
+            font-weight: 650;
+        }
+
+        .webapp-container.webapp-active .webapp-isolate[data-webapp-scope] input,
+        .webapp-container.webapp-active .webapp-isolate[data-webapp-scope] select,
+        .webapp-container.webapp-active .webapp-isolate[data-webapp-scope] textarea {
+            width: 100%;
+            min-height: 44px;
+            padding: 8px 14px;
+            background: var(--wa-field);
+            border: 1px solid var(--wa-line);
+            border-radius: 12px;
+            color: var(--wa-text);
+            font-family: inherit;
+            font-size: 16px;
+            font-weight: 600;
+            font-variant-numeric: tabular-nums;
+            line-height: 1.3;
+            transition: border-color 180ms ease, background-color 180ms ease, box-shadow 180ms ease;
+        }
+
+        .webapp-container.webapp-active .webapp-isolate[data-webapp-scope] .grid > input:first-of-type {
+            background: var(--wa-accent-soft);
+            border-color: var(--wa-accent-border);
+            color: var(--wa-accent);
+        }
+
+        .webapp-container.webapp-active .webapp-isolate[data-webapp-scope] input:hover,
+        .webapp-container.webapp-active .webapp-isolate[data-webapp-scope] select:hover {
+            border-color: var(--wa-accent-border);
+        }
+
+        .webapp-container.webapp-active .webapp-isolate[data-webapp-scope] input:focus,
+        .webapp-container.webapp-active .webapp-isolate[data-webapp-scope] select:focus,
+        .webapp-container.webapp-active .webapp-isolate[data-webapp-scope] textarea:focus {
+            background: var(--wa-field-focus);
+            border-color: var(--wa-accent);
+            box-shadow: 0 0 0 3px var(--wa-accent-ring);
+            outline: none;
+        }
+
+        .webapp-container.webapp-active .webapp-isolate[data-webapp-scope] input[type="number"]::-webkit-outer-spin-button,
+        .webapp-container.webapp-active .webapp-isolate[data-webapp-scope] input[type="number"]::-webkit-inner-spin-button {
+            -webkit-appearance: none;
+            margin: 0;
+        }
+
+        .webapp-container.webapp-active .webapp-isolate[data-webapp-scope] input[type="number"] {
+            -moz-appearance: textfield;
+            appearance: textfield;
+        }
+
+        .webapp-container.webapp-active .webapp-isolate[data-webapp-scope] .unit {
+            color: var(--wa-muted);
+            font-size: 13px;
+            font-weight: 500;
+            text-align: left;
+            white-space: nowrap;
+        }
+
+        .webapp-container.webapp-active .webapp-isolate[data-webapp-scope] button {
+            min-height: 44px;
+            padding: 0 16px;
+            border: 1px solid transparent;
+            border-radius: 12px;
+            background: var(--wa-accent);
+            color: #ffffff;
+            font-family: inherit;
+            font-size: 15px;
+            font-weight: 600;
+            cursor: pointer;
+            transition: background-color 180ms ease, transform 120ms ease;
+        }
+
+        .webapp-container.webapp-active .webapp-isolate[data-webapp-scope] button:hover {
+            background: var(--wa-accent-hover);
+        }
+
+        .webapp-container.webapp-active .webapp-isolate[data-webapp-scope] button:active {
+            transform: scale(0.98);
+        }
+
+        @media (max-width: 480px) {
+            .webapp-header {
+                padding: 7px 8px 7px 12px;
+            }
+
+            .webapp-controls {
+                gap: 8px;
+            }
+
+            .webapp-container.webapp-active .webapp-isolate[data-webapp-scope] {
+                padding: 14px 12px;
+            }
+
+            .webapp-container.webapp-active .webapp-isolate[data-webapp-scope] .card {
+                padding: 16px;
+                border-radius: 14px;
+            }
+
+            .webapp-container.webapp-active .webapp-isolate[data-webapp-scope] .grid {
+                grid-template-columns: minmax(68px, auto) minmax(0, 1fr) 22px;
+                gap: 10px;
+            }
+        }
+
+        @media (prefers-reduced-motion: reduce) {
+            .webapp-swatch,
+            .webapp-mode-btn,
+            .webapp-mode-btn svg,
+            .webapp-container.webapp-active .webapp-isolate[data-webapp-scope] input,
+            .webapp-container.webapp-active .webapp-isolate[data-webapp-scope] select,
+            .webapp-container.webapp-active .webapp-isolate[data-webapp-scope] textarea,
+            .webapp-container.webapp-active .webapp-isolate[data-webapp-scope] button {
+                transition: none;
+            }
         }
 
         /* 密码输入弹窗 */

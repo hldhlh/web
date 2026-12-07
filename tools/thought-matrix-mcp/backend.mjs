@@ -11,6 +11,27 @@ export class MatrixError extends Error {
   constructor(code, message) { super(message); this.code = code; }
 }
 
+function serializedFloatBounds(value) {
+  if (!Number.isFinite(value) || value === 0 || Number(value.toPrecision(15)) !== value) return null;
+  // Find the exact consecutive float8 values represented by this JSON decimal.
+  // Bit order increases for positive doubles and decreases for negative ones.
+  const bits = Buffer.alloc(8);
+  function lastEquivalent(direction) {
+    bits.writeDoubleBE(value);
+    const step = BigInt(value > 0 ? direction : -direction);
+    let word = bits.readBigUInt64BE();
+    let boundary = value;
+    while (true) {
+      word += step;
+      bits.writeBigUInt64BE(word);
+      const next = bits.readDoubleBE();
+      if (!Number.isFinite(next) || Number(next.toPrecision(15)) !== value) return boundary;
+      boundary = next;
+    }
+  }
+  return [lastEquivalent(-1), lastEquivalent(1)];
+}
+
 export class MatrixBackend {
   constructor({ url, key, request = fetch }) {
     const base = new URL(url);
@@ -89,8 +110,28 @@ export class MatrixBackend {
     // column is needed, so edits made by existing browser clients participate too.
     const filters = Object.fromEntries(Object.entries(before)
       .map(([field, value]) => [field, value === null ? 'is.null' : `eq.${value}`]));
-    const [row] = await this.rows(kind, { method: changes ? 'PATCH' : 'DELETE', filters, body: changes });
-    if (!row) throw new MatrixError('CONFLICT', '记录已变化或写入权限不足，请重新读取。');
-    return row;
+    const method = changes ? 'PATCH' : 'DELETE';
+    const [row] = await this.rows(kind, { method, filters, body: changes });
+    if (row) return row;
+
+    // Some PostgREST sessions serialize float8 to 15 significant digits. The
+    // original database float can then differ from the value used by version().
+    // Retry only after an acknowledged zero-row write, limiting the match to
+    // values that round back to the coordinate shown by the API.
+    const roundedFilters = { ...filters };
+    const ranges = [];
+    for (const field of ['x', 'y', 'scale']) {
+      const bounds = serializedFloatBounds(before[field]);
+      if (!bounds) continue;
+      const [lower, upper] = bounds;
+      delete roundedFilters[field];
+      ranges.push(`${field}.gte.${lower}`, `${field}.lte.${upper}`);
+    }
+    if (ranges.length) {
+      roundedFilters.and = `(${ranges.join(',')})`;
+      const [roundedMatch] = await this.rows(kind, { method, filters: roundedFilters, body: changes });
+      if (roundedMatch) return roundedMatch;
+    }
+    throw new MatrixError('CONFLICT', '记录已变化或写入权限不足，请重新读取。');
   }
 }

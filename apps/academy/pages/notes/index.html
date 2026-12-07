@@ -1179,6 +1179,108 @@
                 });
             }
 
+            const WEBAPP_ACCENTS = [
+                { id: 'blue', label: '晴空蓝' },
+                { id: 'jade', label: '翡翠青' },
+                { id: 'indigo', label: '暮光紫' },
+                { id: 'amber', label: '珊瑚杏' }
+            ];
+
+            function getWebappThemeState() {
+                let accent = 'jade';
+                let mode = document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light';
+                try {
+                    const savedAccent = localStorage.getItem('jlbj_webapp_accent');
+                    if (WEBAPP_ACCENTS.some(item => item.id === savedAccent)) accent = savedAccent;
+                    const savedMode = localStorage.getItem('jlbj_webapp_mode');
+                    if (savedMode === 'light' || savedMode === 'dark') mode = savedMode;
+                } catch {}
+                return { accent, mode };
+            }
+
+            function applyWebappThemeToContainer(container, state) {
+                if (!container) return;
+                container.dataset.waAccent = state.accent;
+                container.dataset.waMode = state.mode;
+                container.querySelectorAll('.webapp-swatch').forEach(btn => {
+                    const active = btn.dataset.waAccent === state.accent;
+                    btn.classList.toggle('is-active', active);
+                    btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+                });
+                const modeBtn = container.querySelector('.webapp-mode-btn');
+                if (modeBtn) {
+                    const isDark = state.mode === 'dark';
+                    modeBtn.setAttribute('aria-pressed', isDark ? 'true' : 'false');
+                    const label = isDark ? '切换到浅色模式' : '切换到深色模式';
+                    modeBtn.title = label;
+                    modeBtn.setAttribute('aria-label', label);
+                }
+            }
+
+            function syncAllWebappThemes(nextState) {
+                try {
+                    localStorage.setItem('jlbj_webapp_accent', nextState.accent);
+                    localStorage.setItem('jlbj_webapp_mode', nextState.mode);
+                } catch {}
+                document.querySelectorAll('.webapp-container').forEach(el => {
+                    applyWebappThemeToContainer(el, nextState);
+                });
+            }
+
+            function createWebappHeader() {
+                const header = document.createElement('div');
+                header.className = 'webapp-header';
+
+                const title = document.createElement('div');
+                title.className = 'webapp-header__title';
+                title.innerHTML = '<svg class="webapp-header__icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.8"/><rect x="14" y="3" width="7" height="7" rx="1.8"/><rect x="3" y="14" width="7" height="7" rx="1.8"/><rect x="14" y="14" width="7" height="7" rx="1.8"/></svg><span>小程序</span>';
+
+                const controls = document.createElement('div');
+                controls.className = 'webapp-controls';
+
+                const swatches = document.createElement('div');
+                swatches.className = 'webapp-swatches';
+                swatches.setAttribute('role', 'group');
+                swatches.setAttribute('aria-label', '小程序主题色');
+
+                WEBAPP_ACCENTS.forEach(item => {
+                    const btn = document.createElement('button');
+                    btn.type = 'button';
+                    btn.className = 'webapp-swatch';
+                    btn.dataset.waAccent = item.id;
+                    btn.title = item.label;
+                    btn.setAttribute('aria-label', `主题色：${item.label}`);
+                    btn.innerHTML = '<span class="webapp-swatch__fill"></span>';
+                    btn.addEventListener('click', (event) => {
+                        event.stopPropagation();
+                        const current = getWebappThemeState();
+                        syncAllWebappThemes({ ...current, accent: item.id });
+                    });
+                    swatches.appendChild(btn);
+                });
+
+                const divider = document.createElement('span');
+                divider.className = 'webapp-divider';
+                divider.setAttribute('aria-hidden', 'true');
+
+                const modeBtn = document.createElement('button');
+                modeBtn.type = 'button';
+                modeBtn.className = 'webapp-mode-btn';
+                modeBtn.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 3.5a8.5 8.5 0 0 0 0 17Z" fill="currentColor"/></svg>';
+                modeBtn.addEventListener('click', (event) => {
+                    event.stopPropagation();
+                    const current = getWebappThemeState();
+                    syncAllWebappThemes({ ...current, mode: current.mode === 'dark' ? 'light' : 'dark' });
+                });
+
+                controls.appendChild(swatches);
+                controls.appendChild(divider);
+                controls.appendChild(modeBtn);
+                header.appendChild(title);
+                header.appendChild(controls);
+                return header;
+            }
+
             /**
              * 执行列表项中的所有WEBAPP
              * @param {HTMLElement} listItemElement - list-item元素
@@ -1198,15 +1300,20 @@
                     container.setAttribute('data-webapp-scope', block.id);
                     container.className = 'webapp-container webapp-active';
 
+                    // 创建标题栏（含主题色选择与浅/深色切换）
+                    const header = createWebappHeader();
+
                     // 创建隔离包装器，确保 1:1 显示
                     const isolateWrapper = document.createElement('div');
                     isolateWrapper.className = 'webapp-isolate';
                     isolateWrapper.setAttribute('data-webapp-scope', block.id); // 添加作用域属性
                     isolateWrapper.innerHTML = html;
 
-                    // 清空容器并添加隔离包装器
+                    // 清空容器并添加标题栏与隔离包装器
                     container.innerHTML = '';
+                    container.appendChild(header);
                     container.appendChild(isolateWrapper);
+                    applyWebappThemeToContainer(container, getWebappThemeState());
 
                     const scriptContext = createWebappScriptContext(block.id, idMap, isolateWrapper);
 

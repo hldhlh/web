@@ -14,7 +14,7 @@ const key = 'sb_publishable_fixture';
 const id = n => `10000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const stamp = '2026-11-29T01:00:00+00:00';
 
-function fixture() {
+function fixture({ roundCoordinates = false } = {}) {
   const tables = { canvas_nodes: [], canvas_connections: [], canvas_state: [] };
   const writes = [];
   let beforeWrite;
@@ -27,12 +27,26 @@ function fixture() {
     const rows = tables[table];
     const matches = row => [...target.searchParams.entries()].every(([field, filter]) => {
       if (['select', 'order', 'limit'].includes(field)) return true;
+      if (field === 'and') {
+        return filter.slice(1, -1).split(',').every(part => {
+          const [, column, op, operand] = /^([a-z_]+)\.(gte|gt|lte|lt)\.(.+)$/.exec(part);
+          const limit = Number(operand);
+          if (op === 'gte') return row[column] >= limit;
+          if (op === 'gt') return row[column] > limit;
+          if (op === 'lte') return row[column] <= limit;
+          return row[column] < limit;
+        });
+      }
       if (filter === 'is.null') return row[field] === null;
       if (filter.startsWith('eq.')) return String(row[field]) === filter.slice(3);
       if (filter.startsWith('gt.')) return row[field] > filter.slice(3);
       assert.fail('Unexpected query filter');
     });
-    const project = row => Object.fromEntries(target.searchParams.get('select').split(',').map(field => [field, row[field]]));
+    const project = row => Object.fromEntries(target.searchParams.get('select').split(',').map(field => {
+      const value = row[field];
+      return [field, roundCoordinates && ['x', 'y', 'scale'].includes(field) && typeof value === 'number'
+        ? Number(value.toPrecision(15)) : value];
+    }));
     if (init.method === 'GET') {
       // Enforce a shorter server limit than requested to catch truncated walks.
       return Response.json(rows.filter(matches).sort((a, b) => String(a.id).localeCompare(String(b.id)))
@@ -328,4 +342,30 @@ test('Streamable HTTP authenticates each request, restricts origins and serves t
   const result = await client.callTool({ name: 'matrix_node_create', arguments: node(1) });
   assert.equal(result.structuredContent.code, 'READ_ONLY');
   assert.equal(writes.length, 0);
+});
+
+
+test('CAS updates coordinates with rounded PostgREST JSON, while rejecting a later move', async t => {
+  const { backend, tables, writes, setFault } = fixture({ roundCoordinates: true });
+  const { call, raw } = await wire(t, backend);
+  const x = 25148.20445598783;
+  const y = -22681.14845840263;
+  await call('node_create', node(1, x, y));
+  const before = await call('node_get', { id: id(1) });
+  assert.equal(before.x, Number(x.toPrecision(15)));
+  assert.notEqual(before.x, x);
+  const edited = await call('node_update', {
+    id: id(1), expectedVersion: before.version, changes: { text: 'after' }
+  });
+  assert.equal(edited.item.text, 'after');
+  assert.equal(tables.canvas_nodes[0].x, x);
+  assert.equal(tables.canvas_nodes[0].y, y);
+  assert.match(writes.at(-1).search.get('and'), /x.gte.+x.lte.+y.gte.+y.lte/);
+
+  setFault(({ method, rows }) => { if (method === 'PATCH') rows[0].x = x + 1; });
+  const stale = await raw('node_update', {
+    id: id(1), expectedVersion: edited.item.version, changes: { text: 'stale' }
+  });
+  assert.equal(stale.structuredContent.code, 'CONFLICT');
+  assert.equal(tables.canvas_nodes[0].text, 'after');
 });
