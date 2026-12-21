@@ -140,6 +140,7 @@ let selectedFile = null; // Store currently selected file for context menu
 let currentView = 'files'; // 'files', 'shared', 'trash'
 let selectingFiles = false;
 let trashingSelection = false;
+let trashActionPending = false;
 const selectedFileIds = new Set();
 let searchQuery = ''; // Current search query
 let currentFolderId = null; // Current folder ID (null for root)
@@ -158,6 +159,8 @@ const fileIcons = {
 // DOM Elements
 const fileGrid = document.getElementById('fileGrid');
 const fileSelectionActions = document.getElementById('fileSelectionActions');
+const trashActions = document.getElementById('trashActions');
+const emptyTrashBtn = document.getElementById('emptyTrashBtn');
 const toggleFileSelection = document.getElementById('toggleFileSelection');
 const trashSelectedFiles = document.getElementById('trashSelectedFiles');
 const sidebar = document.getElementById('sidebar');
@@ -672,10 +675,13 @@ function renderFiles() {
             filteredFiles = files.filter(f => !f.is_deleted);
     }
 
+    trashActions.hidden = currentView !== 'trash';
+    emptyTrashBtn.disabled = trashActionPending;
+
     // Apply Search Filter
     if (searchQuery) {
         const query = searchQuery.toLowerCase();
-        filteredFiles = files.filter(f => !f.is_deleted && f.name.toLowerCase().includes(query)); // Search across all non-deleted files
+        filteredFiles = files.filter(f => Boolean(f.is_deleted) === (currentView === 'trash') && f.name.toLowerCase().includes(query));
         title = `搜索: "${searchQuery}"`;
         // Hide breadcrumbs during search
         if (breadcrumbNav) breadcrumbNav.style.display = 'none';
@@ -1445,21 +1451,28 @@ async function handleShare() {
 
 // Restore File
 async function handleRestore() {
-    if (!selectedFile) return;
+    if (!selectedFile?.is_deleted || trashActionPending) return;
+    const id = selectedFile.id;
     contextMenu.style.display = 'none';
+    trashActionPending = true;
+    emptyTrashBtn.disabled = true;
 
-    const { error } = await client
-        .from('files')
-        .update({ is_deleted: false })
-        .eq('id', selectedFile.id);
+    try {
+        const { error } = await client
+            .from('files')
+            .update({ is_deleted: false })
+            .eq('id', id);
+        if (error) throw error;
 
-    if (error) {
-        showToast('恢复失败: ' + error.message);
-    } else {
-        const file = files.find(f => f.id == selectedFile.id);
+        const file = files.find(f => f.id === id);
         if (file) file.is_deleted = false;
-        renderFiles();
+        DBCache.set('files_all', files);
         showToast('文件已恢复');
+    } catch (error) {
+        showToast('恢复失败: ' + error.message);
+    } finally {
+        trashActionPending = false;
+        renderFiles();
     }
 }
 
@@ -1525,74 +1538,7 @@ async function handleDelete() {
     contextMenu.style.display = 'none';
 
     if (currentView === 'trash') {
-        // Permanent Delete
-        if (!confirm('确定要永久删除此文件吗？此操作无法撤销。')) return;
-
-        showToast('正在删除...');
-
-        // Helper to recursively collect all descendant file paths
-        const collectStoragePaths = (file) => {
-            let paths = [];
-            if (file.url) {
-                try {
-                    const path = file.url.split('/').pop();
-                    if (path) paths.push(path);
-                } catch (e) { }
-            }
-
-            // Find children
-            const children = files.filter(f => f.parent_id === file.id);
-            for (const child of children) {
-                paths = paths.concat(collectStoragePaths(child));
-            }
-            return paths;
-        };
-
-        const pathsToDelete = collectStoragePaths(selectedFile);
-
-        if (pathsToDelete.length > 0) {
-            try {
-                // Delete in chunks if needed, but for now single call
-                await client.storage.from('cloud-files').remove(pathsToDelete);
-            } catch (e) {
-                console.error('Storage delete error', e);
-            }
-        }
-
-        const { error } = await client
-            .from('files')
-            .delete()
-            .eq('id', selectedFile.id);
-
-        if (error) {
-            showToast('删除失败: ' + error.message);
-        } else {
-            // Optimistic update logic
-            // Since we have ON DELETE CASCADE, DB will delete children.
-            // But we need to update our local 'files' array to reflect this.
-
-            // Helper to recursively find all IDs to remove from local state
-            const collectIdsToRemove = (fileId) => {
-                let ids = [fileId];
-                const children = files.filter(f => f.parent_id === fileId);
-                for (const child of children) {
-                    ids = ids.concat(collectIdsToRemove(child.id));
-                }
-                return ids;
-            };
-
-            const idsToRemove = collectIdsToRemove(selectedFile.id);
-            files = files.filter(f => !idsToRemove.includes(f.id));
-
-            // 同步更新缓存
-            DBCache.set('files_all', files);
-            DBCache.invalidate('storage_info');
-
-            renderFiles();
-            updateStorageInfo(true);
-            showToast('文件已永久删除');
-        }
-
+        if (selectedFile.is_deleted) await purgeTrash(selectedFile.id);
     } else {
         try {
             const moved = await moveFilesToTrash([selectedFile.id]);
@@ -1601,6 +1547,123 @@ async function handleDelete() {
         } catch (error) {
             showToast('操作失败: ' + error.message);
         }
+    }
+}
+
+// 读取完整目录，避免漏掉列表分页之外的回收站条目和文件夹内容。
+async function readTrashDirectory() {
+    const directory = new Map();
+    let lastId;
+    while (true) {
+        let query = client.from('files').select('id,parent_id,is_deleted,url').order('id').limit(500);
+        if (lastId !== undefined) query = query.gt('id', lastId);
+        const { data, error } = await query;
+        if (error) throw error;
+        if (data.length === 0) return directory;
+
+        for (const file of data) directory.set(file.id, file);
+        lastId = data[data.length - 1].id;
+    }
+}
+
+async function permanentlyDeleteTrashItem(file, childrenByParent) {
+    const subtree = [file];
+    for (const item of subtree) {
+        subtree.push(...(childrenByParent.get(item.id) || []));
+    }
+
+    const ids = new Set(subtree.map(item => item.id));
+    const paths = [...new Set(subtree.filter(item => item.url).map(item => {
+        const path = new URL(item.url).pathname.split('/cloud-files/')[1];
+        if (!path) throw new Error('无法识别文件的存储路径');
+        return decodeURIComponent(path);
+    }))];
+
+    for (let offset = 0; offset < paths.length; offset += 100) {
+        const { error } = await client.storage.from('cloud-files').remove(paths.slice(offset, offset + 100));
+        if (error) throw error;
+    }
+
+    // 数据库通过外键级联删除该文件夹下的记录。
+    const { data, error } = await client.from('files').delete()
+        .eq('id', file.id).eq('is_deleted', true).select('id');
+    if (error) throw error;
+    if (data.length === 0) throw new Error('回收站条目已变更，请刷新后重试');
+
+    files = files.filter(item => !ids.has(item.id));
+    DBCache.set('files_all', files);
+}
+
+async function purgeTrash(fileId = null) {
+    if (currentView !== 'trash' || trashActionPending) return;
+
+    const emptying = fileId === null;
+    trashActionPending = true;
+    emptyTrashBtn.disabled = true;
+    if (emptying) emptyTrashBtn.textContent = '正在读取…';
+    contextMenu.style.display = 'none';
+    let removed = 0;
+
+    try {
+        const directory = await readTrashDirectory();
+        if (currentView !== 'trash') return;
+
+        const trashed = emptying
+            ? [...directory.values()].filter(file => file.is_deleted)
+            : [directory.get(fileId)].filter(file => file?.is_deleted);
+        if (trashed.length === 0) {
+            await fetchFiles(true);
+            showToast(emptying ? '回收站已为空' : '该文件已不在回收站');
+            return;
+        }
+
+        const message = emptying
+            ? `确定清空回收站中的全部 ${trashed.length} 项吗？文件夹内的内容也会永久删除，此操作无法撤销。`
+            : '确定永久删除此项及其内容吗？此操作无法撤销。';
+        if (!confirm(message)) return;
+        if (emptying) emptyTrashBtn.textContent = '正在清空…';
+
+        const childrenByParent = new Map();
+        for (const file of directory.values()) {
+            if (!childrenByParent.has(file.parent_id)) childrenByParent.set(file.parent_id, []);
+            childrenByParent.get(file.parent_id).push(file);
+        }
+
+        const trashedIds = new Set(trashed.map(file => file.id));
+        const roots = trashed.filter(file => {
+            const ancestors = new Set([file.id]);
+            let coveredByParent = false;
+            let parent = directory.get(file.parent_id);
+            while (parent) {
+                if (ancestors.has(parent.id)) throw new Error('文件夹层级异常');
+                ancestors.add(parent.id);
+                if (trashedIds.has(parent.id)) coveredByParent = true;
+                parent = directory.get(parent.parent_id);
+            }
+            return !coveredByParent;
+        });
+
+        let failure;
+        for (const file of roots) {
+            try {
+                await permanentlyDeleteTrashItem(file, childrenByParent);
+                removed++;
+            } catch (error) {
+                failure = error;
+            }
+        }
+        if (failure) throw failure;
+        showToast(emptying ? '回收站已清空' : '文件已永久删除');
+    } catch (error) {
+        showToast((removed ? '已删除部分项目，其余项目删除失败: ' : '删除失败: ') + error.message);
+    } finally {
+        if (removed) {
+            DBCache.invalidate('storage_info');
+            updateStorageInfo(true);
+        }
+        trashActionPending = false;
+        emptyTrashBtn.textContent = '清空回收站';
+        renderFiles();
     }
 }
 
@@ -1720,6 +1783,7 @@ function setupEventListeners() {
         renderFiles();
     });
     trashSelectedFiles.addEventListener('click', handleTrashSelection);
+    emptyTrashBtn.addEventListener('click', () => purgeTrash());
 
     // Search Input Listener
     if (searchInput) {
@@ -1733,7 +1797,7 @@ function setupEventListeners() {
     // Context Menu (Right Click)
     fileGrid.addEventListener('contextmenu', (e) => {
         e.preventDefault();
-        if (selectingFiles) return;
+        if (selectingFiles || (currentView === 'trash' && trashActionPending)) return;
 
         // Positioning
         const { clientX: mouseX, clientY: mouseY } = e;

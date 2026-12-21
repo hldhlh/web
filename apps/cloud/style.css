@@ -863,7 +863,8 @@ svg {
     background: var(--hover-bg);
 }
 
-.file-selection-actions #trashSelectedFiles {
+.file-selection-actions #trashSelectedFiles,
+.file-selection-actions .danger {
     color: #b91c1c;
 }
 
