@@ -138,6 +138,9 @@ const RequestBatcher = {
 let files = [];
 let selectedFile = null; // Store currently selected file for context menu
 let currentView = 'files'; // 'files', 'shared', 'trash'
+let selectingFiles = false;
+let trashingSelection = false;
+const selectedFileIds = new Set();
 let searchQuery = ''; // Current search query
 let currentFolderId = null; // Current folder ID (null for root)
 
@@ -154,6 +157,9 @@ const fileIcons = {
 
 // DOM Elements
 const fileGrid = document.getElementById('fileGrid');
+const fileSelectionActions = document.getElementById('fileSelectionActions');
+const toggleFileSelection = document.getElementById('toggleFileSelection');
+const trashSelectedFiles = document.getElementById('trashSelectedFiles');
 const sidebar = document.getElementById('sidebar');
 const menuBtn = document.getElementById('menuBtn');
 const overlay = document.getElementById('overlay');
@@ -578,6 +584,7 @@ function getBreadcrumbs() {
 }
 
 function navigateToFolder(folderId) {
+    clearFileSelection();
     currentFolderId = folderId;
     renderFiles();
 }
@@ -614,6 +621,21 @@ async function moveFile(fileId, targetFolderId) {
 
 
 // Render Files
+function clearFileSelection() {
+    selectingFiles = false;
+    selectedFileIds.clear();
+}
+
+function updateFileSelectionActions() {
+    toggleFileSelection.textContent = selectingFiles ? '取消多选' : '多选';
+    toggleFileSelection.setAttribute('aria-pressed', String(selectingFiles));
+    trashSelectedFiles.hidden = !selectingFiles;
+    trashSelectedFiles.disabled = trashingSelection || selectedFileIds.size === 0;
+    trashSelectedFiles.textContent = trashingSelection
+        ? '正在移动…'
+        : `移至回收站 (${selectedFileIds.size})`;
+}
+
 function renderFiles() {
     // Handle View Switching
     if (currentView === 'tasks') {
@@ -678,6 +700,14 @@ function renderFiles() {
 
     if (sectionTitle) sectionTitle.textContent = title;
 
+    const selectableIds = new Set(currentView === 'trash' ? [] : filteredFiles.map(file => file.id));
+    fileSelectionActions.hidden = selectableIds.size === 0;
+    for (const id of selectedFileIds) {
+        if (!selectableIds.has(id)) selectedFileIds.delete(id);
+    }
+    if (selectableIds.size === 0) clearFileSelection();
+    updateFileSelectionActions();
+
     // Sort folders first
     filteredFiles.sort((a, b) => {
         if (a.type === 'folder' && b.type !== 'folder') return -1;
@@ -716,11 +746,11 @@ function renderFiles() {
             displaySize = formatSize(calculateFolderSize(file.id));
         }
 
-        const draggable = !file.is_deleted ? 'draggable="true"' : '';
-        const droppable = (file.type === 'folder' && !file.is_deleted) ? 'data-droppable="true"' : '';
+        const draggable = !selectingFiles && !file.is_deleted ? 'draggable="true"' : '';
+        const droppable = (!selectingFiles && file.type === 'folder' && !file.is_deleted) ? 'data-droppable="true"' : '';
 
         return `
-        <div class="file-card" 
+        <div class="file-card${selectingFiles ? ' selecting' : ''}"
              data-id="${file.id}" 
              data-url="${file.url}" 
              data-name="${file.name}" 
@@ -728,11 +758,13 @@ function renderFiles() {
              data-shared="${file.is_shared}"
              ${draggable}
              ${droppable}>
+            ${selectingFiles ? `<input class="file-select" type="checkbox" aria-labelledby="file-name-${file.id}"
+                ${selectedFileIds.has(file.id) ? 'checked' : ''} ${trashingSelection ? 'disabled' : ''}>` : ''}
             <div class="file-icon">
                 ${fileIcons[file.type] || fileIcons.default}
             </div>
             <div class="file-info">
-                <h3>${displayName}</h3>
+                <h3 id="file-name-${file.id}">${displayName}</h3>
                 <p>${displaySize} • ${timeString}</p>
                 ${file.is_shared ? '<span style="font-size: 10px; background: #fef3c7; color: #d97706; padding: 2px 6px; border-radius: 4px;">已收藏</span>' : ''}
             </div>
@@ -742,7 +774,19 @@ function renderFiles() {
     // Attach Drag and Drop Events
     const cards = fileGrid.querySelectorAll('.file-card');
     cards.forEach(card => {
-        // Click to Select (already handled by context menu logic, but let's improve UX)
+        const checkbox = card.querySelector('.file-select');
+        if (checkbox) {
+            card.addEventListener('click', (event) => {
+                if (event.target !== checkbox && event.detail <= 1) checkbox.click();
+            });
+            checkbox.addEventListener('change', () => {
+                if (checkbox.checked) selectedFileIds.add(card.dataset.id);
+                else selectedFileIds.delete(card.dataset.id);
+                updateFileSelectionActions();
+            });
+            return;
+        }
+
         // Double Click to enter folder
         if (card.dataset.type === 'folder') {
             card.addEventListener('dblclick', () => {
@@ -1550,56 +1594,52 @@ async function handleDelete() {
         }
 
     } else {
-        // Soft Delete (Move to Trash)
-        // We should recursively mark children as deleted too? 
-        // Or does moving a folder to trash imply moving all contents?
-        // Usually yes. But if we restore, do we restore all?
-        // Let's implement soft delete cascading logic here for consistency
-
-        // Actually, Windows logic: if you move folder to trash, you just move the folder.
-        // The contents are "inside" it.
-        // Since my view filters by parent_id, if the folder is in trash (is_deleted=true),
-        // we can't navigate into it (dblclick won't show it in file list).
-        // So effectively contents are hidden/trashed.
-        // However, 'trash' view shows a flat list currently?
-        // Let's check renderFiles logic for trash:
-        // filteredFiles = files.filter(f => f.is_deleted);
-
-        // If I soft-delete ONLY the folder, its children still have is_deleted=false.
-        // But since their parent is deleted, they are effectively orphaned in the UI if navigation depends on parent.
-        // BUT, the Trash view currently shows ALL files where is_deleted=true.
-        // If I delete a folder, the children won't show up in Trash view unless I mark them is_deleted=true.
-        // BUT, if I mark them is_deleted=true, they will show up as individual items in Trash?
-        // Windows Trash shows the FOLDER. It doesn't show the children separately.
-        // My current logic:
-        // case 'trash': filteredFiles = files.filter(f => f.is_deleted);
-
-        // If I only mark parent as deleted:
-        // 1. Parent shows in Trash.
-        // 2. Children (is_deleted=false) - where do they show?
-        //    They have parent_id = deleted_folder_id.
-        //    They won't show in root or other folders.
-        //    They won't show in Trash.
-        //    So they are hidden. This is actually correct behavior for "Folder in Trash".
-        //    When we Restore the folder, children become visible again because we can navigate into the folder.
-
-        // So for Soft Delete, we ONLY update the target folder.
-
-        const { error } = await client
-            .from('files')
-            .update({ is_deleted: true })
-            .eq('id', selectedFile.id);
-
-        if (error) {
-            showToast('操作失败: ' + error.message);
-        } else {
-            const file = files.find(f => f.id == selectedFile.id);
-            if (file) file.is_deleted = true;
-            // 同步更新缓存
-            DBCache.set('files_all', files);
+        try {
+            const moved = await moveFilesToTrash([selectedFile.id]);
             renderFiles();
-            showToast('文件已移至回收站');
+            showToast(moved ? '文件已移至回收站' : '未能移至回收站，请刷新后重试');
+        } catch (error) {
+            showToast('操作失败: ' + error.message);
         }
+    }
+}
+
+async function moveFilesToTrash(ids) {
+    // 文件夹移至回收站时，只更新文件夹本身，恢复后即可重新访问其内容。
+    const { data, error } = await client
+        .from('files')
+        .update({ is_deleted: true })
+        .in('id', ids)
+        .select('id');
+
+    if (error) throw error;
+
+    const movedIds = new Set(data.map(file => file.id));
+    for (const file of files) {
+        if (movedIds.has(file.id)) file.is_deleted = true;
+    }
+    DBCache.set('files_all', files);
+    return movedIds.size;
+}
+
+async function handleTrashSelection() {
+    if (!selectingFiles || trashingSelection || selectedFileIds.size === 0) return;
+
+    const ids = [...selectedFileIds];
+    if (!confirm(`确定将选中的 ${ids.length} 项移至回收站吗？`)) return;
+
+    trashingSelection = true;
+    renderFiles();
+    try {
+        const moved = await moveFilesToTrash(ids);
+        showToast(moved === ids.length
+            ? `已将 ${moved} 项移至回收站`
+            : `已移动 ${moved} 项，${ids.length - moved} 项未能移动`);
+    } catch (error) {
+        showToast('操作失败: ' + error.message);
+    } finally {
+        trashingSelection = false;
+        renderFiles();
     }
 }
 
@@ -1654,6 +1694,7 @@ function setupEventListeners() {
             // Set current view
             const view = item.dataset.view;
             if (view) {
+                clearFileSelection();
                 currentView = view;
                 if (view !== 'files') {
                     currentFolderId = null; // Reset folder nav when switching views
@@ -1673,9 +1714,17 @@ function setupEventListeners() {
 
     fileInput.addEventListener('change', handleFileUpload);
 
+    toggleFileSelection.addEventListener('click', () => {
+        if (selectingFiles) clearFileSelection();
+        else selectingFiles = true;
+        renderFiles();
+    });
+    trashSelectedFiles.addEventListener('click', handleTrashSelection);
+
     // Search Input Listener
     if (searchInput) {
         searchInput.addEventListener('input', (e) => {
+            selectedFileIds.clear();
             searchQuery = e.target.value.trim();
             renderFiles();
         });
@@ -1684,6 +1733,7 @@ function setupEventListeners() {
     // Context Menu (Right Click)
     fileGrid.addEventListener('contextmenu', (e) => {
         e.preventDefault();
+        if (selectingFiles) return;
 
         // Positioning
         const { clientX: mouseX, clientY: mouseY } = e;
@@ -2040,7 +2090,7 @@ document.addEventListener('keydown', (e) => {
 // 修改文件卡片的双击事件，图片文件双击打开预览
 document.addEventListener('dblclick', (e) => {
     const card = e.target.closest('.file-card');
-    if (!card) return;
+    if (!card || selectingFiles) return;
 
     const fileType = card.dataset.type;
     const fileId = card.dataset.id;

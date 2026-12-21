@@ -147,6 +147,10 @@
                             <h2 class="section-title">最近上传</h2>
                             <div id="breadcrumbNav" class="breadcrumb-nav"></div>
                         </div>
+                        <div class="file-selection-actions" id="fileSelectionActions" hidden>
+                            <button type="button" id="toggleFileSelection" aria-pressed="false">多选</button>
+                            <button type="button" id="trashSelectedFiles" disabled hidden>移至回收站 (0)</button>
+                        </div>
                         <div class="view-actions" id="trashActions" style="display: none;">
                             <button class="btn-text" id="restoreAllBtn">全部恢复</button>
                             <button class="btn-text danger" id="emptyTrashBtn">清空回收站</button>

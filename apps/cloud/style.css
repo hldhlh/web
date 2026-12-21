@@ -840,3 +840,48 @@ svg {
         height: 40px;
     }
 }
+
+.file-selection-actions:not([hidden]) {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 8px;
+    margin-inline-start: 12px;
+}
+
+.file-selection-actions button {
+    min-height: 36px;
+    padding: 6px 12px;
+    border: 1px solid var(--border-color);
+    border-radius: 8px;
+    background: var(--bg-color);
+    color: var(--text-color);
+    cursor: pointer;
+}
+
+.file-selection-actions button:hover:not(:disabled) {
+    background: var(--hover-bg);
+}
+
+.file-selection-actions #trashSelectedFiles {
+    color: #b91c1c;
+}
+
+.file-selection-actions button:disabled {
+    opacity: 0.5;
+    cursor: default;
+}
+
+.file-select {
+    position: absolute;
+    inset: 16px 16px auto auto;
+    width: 22px;
+    height: 22px;
+    accent-color: var(--accent-color);
+    cursor: pointer;
+}
+
+.file-card.selecting:has(.file-select:checked) {
+    border-color: var(--accent-color);
+    background: var(--hover-bg);
+}
