@@ -286,6 +286,7 @@
     bitmap.close();
     return canvas.toDataURL("image/jpeg", 0.84);
   }
+  const touchEditor = matchMedia("(any-pointer: coarse), (max-width: 640px)");
   function edit(c) {
     const list = layout.cells.filter((cell) => !cell.link || cell === c);
     const drafts = new Map();
@@ -293,7 +294,7 @@
     const input = create("textarea");
     input.className = "ao-field";
     input.rows = 4;
-    input.placeholder = "输入内容";
+    input.placeholder = "点击输入内容";
     input.maxLength = 32767;
     const upload = create("input");
     upload.type = "file";
@@ -322,7 +323,7 @@
     const remove = action("移除图片", () => {
       image = undefined;
       update();
-      input.focus();
+      if (!touchEditor.matches) input.focus();
     });
     const hint = create("small", "Tab 切换单元格　Ctrl / ⌘ + Enter 保存");
     tools.append(address, prev, next, reset);
@@ -356,12 +357,12 @@
       media.hidden = !(source() === 2 && c.x === 4 && c.y > 1) && !image;
       update();
       fields.scrollTop = 0;
-      if (image) choose.focus();
+      input.scrollTop = 0;
+      if (touchEditor.matches) input.blur();
+      else if (image) choose.focus();
       else {
         input.focus({ preventScroll: true });
-        if (matchMedia("(pointer: coarse)").matches)
-          input.setSelectionRange(input.value.length, input.value.length);
-        else input.select();
+        input.select();
       }
     }
     function move(step) {
@@ -425,19 +426,29 @@
         event.preventDefault();
     };
     dialog.addEventListener("cancel", discard);
-    const screen = window.visualViewport;
+    // The on-screen keyboard shrinks the host viewport, not the iframe's.
+    const frame = window.frameElement;
+    const host = frame ? window.parent : window;
+    const screen = host.visualViewport;
     function fit() {
-      dialog.style.setProperty("--editor-height", (screen?.height ?? innerHeight) + "px");
-      dialog.style.setProperty("--editor-top", (screen?.offsetTop ?? 0) + "px");
+      const offset = (screen?.offsetTop ?? 0) - (frame?.getBoundingClientRect().top ?? 0);
+      const top = Math.max(0, offset);
+      const bottom = Math.min(innerHeight, offset + (screen?.height ?? host.innerHeight));
+      const height = Math.max(0, bottom - top);
+      dialog.style.setProperty("--editor-height", height + "px");
+      dialog.style.setProperty("--editor-top", top + "px");
+      dialog.classList.toggle("compact", height < 310);
     }
+    window.addEventListener("resize", fit);
     screen?.addEventListener("resize", fit);
     screen?.addEventListener("scroll", fit);
     dialog.addEventListener("close", () => {
+      window.removeEventListener("resize", fit);
       screen?.removeEventListener("resize", fit);
       screen?.removeEventListener("scroll", fit);
       dialog.removeEventListener("cancel", discard);
       dialog.onkeydown = null;
-      dialog.classList.remove("editor");
+      dialog.classList.remove("editor", "compact");
       dialog.removeAttribute("aria-labelledby");
       $("h2").removeAttribute("id");
       $("#ok").disabled = false;
@@ -473,7 +484,7 @@
       input,
       create("p", "保留原表内容与打印设置。新表将列在目录末尾。"),
     );
-    input.focus();
+    if (!touchEditor.matches) input.focus();
   };
   $("#history").onclick = async () => {
     modal("历史版本", "", null);

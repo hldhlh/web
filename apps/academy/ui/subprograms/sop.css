@@ -427,7 +427,7 @@ dialog.editor[open] {
   font-weight: 600;
   padding-inline: 16px;
 }
-@media (max-width: 640px), (pointer: coarse) {
+@media (max-width: 640px), (any-pointer: coarse) {
   dialog.editor[open] {
     top: calc(var(--editor-top) + var(--editor-height));
     transform: translateY(-100%);
@@ -454,4 +454,15 @@ dialog.editor[open] {
 .editor textarea:focus-visible {
   outline: 2px solid var(--ao-accent);
   outline-offset: 1px;
+}
+.editor.compact h2,
+.editor.compact small {
+  display: none;
+}
+.editor.compact footer {
+  padding-block: 2px;
+}
+.editor.compact textarea {
+  height: max(48px, calc(var(--editor-height) - 104px));
+  padding-block: 6px;
 }
