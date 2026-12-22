@@ -2,6 +2,9 @@ window.sopRequest = async (action, params = {}) => {
   const session = AcademyAuth.session;
   if (!AcademyAuth.secure || !AcademyAuth.canShortcut(session, "sop"))
     throw Error("denied");
+  const managerOnly = action === "export" ? "仅店长可导出产品 SOP" : "仅店长可编辑产品 SOP";
+  if ((action === "save" || action === "export") && !AcademyAuth.isManager(session))
+    throw Error(managerOnly);
   const request = window.APP_NETWORK?.request || window.fetch.bind(window);
   const response = await request(
     ACADEMY_CONFIG.url + "/rest/v1/rpc/academy_sop",
@@ -31,6 +34,8 @@ window.sopRequest = async (action, params = {}) => {
     result?.error === "denied"
   )
     throw Error("denied");
+  if (result?.error === "read_only") throw Error(managerOnly);
   if (!result || result.error) throw Error(result?.error || "未找到模板或版本");
+  if (action === "export" && result.ok !== true) throw Error(managerOnly);
   return result;
 };

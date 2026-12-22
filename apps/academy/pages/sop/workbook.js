@@ -73,17 +73,55 @@ window.SopBook = (() => {
           { center: "center", top: "start" }[attr(align, "vertical")] || "end",
         whiteSpace: attr(align, "wrapText") === "1" ? "pre-wrap" : "pre",
       };
-      for (const side of ["Left", "Top", "Right", "Bottom"]) {
-        const b = border.querySelector(side.toLowerCase()),
+      const edges = {};
+      for (const side of ["left", "top", "right", "bottom"]) {
+        const b = border.querySelector(side),
           style = attr(b, "style");
         if (style)
-          css["border" + side] =
-            (style === "medium" ? 2 : 1) +
-            "px solid " +
-            color(b.querySelector("color"), "black");
+          edges[side] = {
+            strong: /medium|thick|double/i.test(style),
+            color: color(b.querySelector("color"), ""),
+          };
       }
-      return css;
+      return { css, edges };
     });
+  }
+  // Resolve shared borders in worksheet coordinates, including partial sides
+  // where several small cells meet one merged cell.
+  function gridLines(cells, borders, widths, heights) {
+    const offsets = (sizes) => {
+      const points = [0];
+      for (const size of sizes) points.push(points.at(-1) + size);
+      return points;
+    };
+    const xs = offsets(widths), ys = offsets(heights);
+    const lines = new Map();
+    function add(vertical, x, y, edge, group) {
+      if (!edge) return;
+      const outer = vertical ? x === 0 || x === widths.length : y === 0 || y === heights.length;
+      const weight = outer ? 2 : group || edge.strong ? 1 : 0;
+      const key = (vertical ? "v" : "h") + x + "," + y;
+      if (lines.get(key)?.weight >= weight) return;
+      const color = edge.color === "rgb(0,0,0)" ? "" : edge.color;
+      const d = vertical
+        ? `M${xs[x]} ${ys[y]}V${ys[y + 1]}`
+        : `M${xs[x]} ${ys[y]}H${xs[x + 1]}`;
+      lines.set(key, { weight, color, d });
+    }
+    for (const { ref, x, y, u, v } of cells) {
+      const own = borders.get(ref);
+      const group = x !== u || y !== v;
+      // Excel may store the far borders on covered cells instead of the anchor.
+      for (let col = x; col <= u; col++) {
+        add(false, col, y, borders.get(addr(col, y))?.top || own.top, group);
+        add(false, col, v + 1, borders.get(addr(col, v))?.bottom || own.bottom, group);
+      }
+      for (let row = y; row <= v; row++) {
+        add(true, x, row, borders.get(addr(x, row))?.left || own.left, group);
+        add(true, u + 1, row, borders.get(addr(u, row))?.right || own.right, group);
+      }
+    }
+    return Array.from(lines.values());
   }
   function open(file) {
     const original = bytes(file),
@@ -93,7 +131,7 @@ window.SopBook = (() => {
       relPath = "xl/_rels/workbook.xml.rels",
       typesPath = "[Content_Types].xml";
     const names = list(read(bookPath), "sheet").map((n) => attr(n, "name")),
-      css = styles(read),
+      formats = styles(read),
       strings = list(read("xl/sharedStrings.xml"), "si").map(
         (n) => n.textContent,
       );
@@ -137,9 +175,11 @@ window.SopBook = (() => {
       }
       for (const h of list(doc, "hyperlink"))
         links[attr(h, "ref")] = attr(h, "location");
-      const cells = [];
+      const cells = [], borders = new Map();
       for (const c of list(doc, "c")) {
         const ref = attr(c, "r");
+        const { css, edges } = formats[attr(c, "s") || 0];
+        borders.set(ref, edges);
         if (covered.has(ref)) continue;
         const [x, y] = at(ref),
           [u, v] = merges[ref] || [x, y],
@@ -157,7 +197,7 @@ window.SopBook = (() => {
           top: sum(heights, 0, y),
           width: sum(widths, x, u + 1),
           height: sum(heights, y, v + 1),
-          css: css[attr(c, "s") || 0],
+          css,
           link: links[ref] || f?.[1],
           text: f?.[2] ?? (attr(c, "t") === "s" ? strings[raw] : raw),
         });
@@ -183,6 +223,7 @@ window.SopBook = (() => {
       );
       return {
         cells,
+        lines: gridLines(cells, borders, widths, heights),
         width: sum(widths, 0),
         height: sum(heights, 0),
         pages,

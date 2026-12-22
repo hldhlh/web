@@ -4214,6 +4214,7 @@
     document.querySelector(".app")?.classList.toggle("embedded-mode", route.name === "embedded-app");
     document.querySelector(".app")?.classList.toggle("dimensions-mode", route.name === "embedded-app" && route.app === "dimensions");
     document.querySelector(".app")?.classList.toggle("schedule-mode", route.name === "embedded-app" && route.app === "schedule");
+    document.querySelector(".app")?.classList.toggle("sop-mode", route.name === "embedded-app" && route.app === "sop");
     updateNotificationButton();
     if (route.name === "home") return renderHome();
     if (route.name === "messages") return renderMessages();

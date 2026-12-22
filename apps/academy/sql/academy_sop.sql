@@ -10,7 +10,7 @@ alter table academy_private.sop_versions enable row level security;
 revoke all on academy_private.sop_template, academy_private.sop_versions from public,anon,authenticated;
 insert into academy_private.sop_versions values(0,'{}','原始模板');
 
-create function public.academy_sop(p_action text,p_data jsonb) returns jsonb
+create or replace function public.academy_sop(p_action text,p_data jsonb) returns jsonb
 language plpgsql security definer set search_path='' as $$
 declare
   auth_result jsonb := public.academy_auth('verify',p_data);
@@ -21,7 +21,12 @@ begin
   if auth_result->>'ok' is distinct from 'true' or
      (actor->>'role' is distinct from 'manager' and actor#>'{shortcutAccess,sop}' is distinct from 'true'::jsonb)
   then return jsonb_build_object('error','denied'); end if;
-  if p_action='template' then
+  if p_action in ('save','export') and actor->>'role' is distinct from 'manager' then
+    return jsonb_build_object('error','read_only');
+  end if;
+  if p_action='export' then
+    return jsonb_build_object('ok',true);
+  elsif p_action='template' then
     return (select jsonb_build_object('file',encode(workbook,'base64')) from academy_private.sop_template);
   elsif p_action='history' then
     return (select jsonb_build_object('items',jsonb_agg(h)) from

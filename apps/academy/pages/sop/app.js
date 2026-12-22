@@ -20,6 +20,7 @@
     channel,
     poll,
     active = true,
+    editable = false,
     busy = false,
     refreshing = false,
     queued = false,
@@ -27,8 +28,10 @@
     overflow = [];
   const names = () =>
     book.names.concat((state.data.copies || []).map((c) => c.name));
-  const source = () => state.data.copies?.[idx - book.names.length]?.src ?? idx;
+  const source = (index = idx) => state.data.copies?.[index - book.names.length]?.src ?? index;
   const allowed = () => auth.secure && auth.canShortcut(auth.session, "sop");
+  const canEdit = () => auth.isManager(auth.session);
+  const canExport = () => active && allowed() && auth.isManager(auth.session);
   function stop() {
     active = false;
     channel?.unsubscribe();
@@ -53,6 +56,7 @@
   }
   function syncStatus() {
     status.textContent =
+      (canEdit() ? "" : "只读 · ") +
       (channel?.connected ? "实时同步" : "定时同步") + " · 版本 " + state.rev;
   }
   async function refresh() {
@@ -121,7 +125,9 @@
   dialog.oncancel = (e) => {
     if (busy) e.preventDefault();
   };
-  $("#cancel").onclick = () => dialog.close();
+  $("#cancel").onclick = () => {
+    if (dialog.dispatchEvent(new Event("cancel", { cancelable: true }))) dialog.close();
+  };
   dialog.onclose = () => {
     if (queued) refresh();
   };
@@ -137,9 +143,13 @@
     });
     if (!nav.childElementCount) nav.append(create("p", "未找到工作表"));
   }
+  function showDirectory(open) {
+    ui.classList.toggle("show", open);
+    $("#menu").setAttribute("aria-expanded", String(open));
+  }
   function go(i, ref) {
     idx = i;
-    ui.classList.remove("show");
+    showDirectory(false);
     render();
     viewport.scrollTo(0, 0);
     if (ref)
@@ -150,21 +160,29 @@
   function scale() {
     if (!layout) return;
     checkOverflow();
-    paper.style.zoom =
-      parseInt($("select").value) / 100 ||
-      Math.min(1.35, (viewport.clientWidth - 36) / layout.width);
+    const style = getComputedStyle(viewport);
+    const width = viewport.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+    paper.style.zoom = parseInt($("select").value) / 100 ||
+      (width > 0 ? width / layout.width : 1);
   }
   function render() {
     if (idx >= names().length) idx = 1;
     directory();
     $("#bar strong").textContent = names()[idx];
-    $("#copy").disabled = idx === 1;
+    editable = canEdit();
+    $("#copy").hidden = !editable;
+    $(".export").hidden = !canExport();
+    if ($(".export").hidden) showFormats(false);
     layout = book.layout(source());
-    paper.replaceChildren();
-    paper.style.width = layout.width + "px";
-    paper.style.height = layout.height + "px";
-    for (const c of layout.cells) {
-      const value = state.data.cells?.[idx]?.[c.ref] || { text: c.text };
+    drawSheet(paper, layout, idx);
+    scale();
+  }
+  function drawSheet(target, grid, index) {
+    target.replaceChildren();
+    target.style.width = grid.width + "px";
+    target.style.height = grid.height + "px";
+    for (const c of grid.cells) {
+      const value = state.data.cells?.[index]?.[c.ref] || { text: c.text };
       const el = create("button");
       el.append(create("span", value.text));
       el.dataset.ref = c.ref;
@@ -172,7 +190,8 @@
         "aria-label",
         c.ref + " " + (value.text || (value.image ? "出品图" : "空白")),
       );
-      el.title = c.ref + " · " + (value.text || "编辑");
+      el.disabled = !editable && !c.link;
+      el.title = c.ref + " · " + (value.text || (editable ? "编辑" : "只读"));
       if (value.image?.startsWith("data:image/jpeg;base64,")) {
         const img = create("img");
         img.src = value.image;
@@ -185,6 +204,8 @@
         width: c.width + "px",
         height: c.height + "px",
       });
+      target.append(el);
+      if (target !== paper) continue;
       el.onclick = () => {
         if (c.link) {
           const match = c.link
@@ -193,15 +214,43 @@
           const target = match ? names().indexOf(match[1]) : -1;
           if (target >= 0) return go(target, match[2]);
         }
-        edit(c, value);
+        if (canEdit()) edit(c);
       };
-      paper.append(el);
     }
-    scale();
+    drawGrid(target, grid);
+  }
+  function drawGrid(target, grid) {
+    if (!grid.lines?.length) return;
+    const ns = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(ns, "svg");
+    svg.setAttribute("class", "sheet-grid");
+    svg.setAttribute("aria-hidden", "true");
+    svg.setAttribute("width", grid.width);
+    svg.setAttribute("height", grid.height);
+    svg.setAttribute("fill", "none");
+    svg.setAttribute("stroke-linecap", "square");
+    const ink = ["#828c97", "#566372", "#394654"];
+    const layers = ink.map(() => new Map());
+    for (const { weight, color, d } of grid.lines) {
+      const layer = layers[weight], stroke = color || ink[weight];
+      layer.set(stroke, (layer.get(stroke) || "") + d);
+    }
+    // The SVG viewport clips the outer stroke in half.
+    const widths = [1, 1.25, 3];
+    layers.forEach((layer, i) => {
+      for (const [stroke, d] of layer) {
+        const path = document.createElementNS(ns, "path");
+        path.setAttribute("stroke", stroke);
+        path.setAttribute("stroke-width", widths[i]);
+        path.setAttribute("d", d);
+        svg.append(path);
+      }
+    });
+    target.append(svg);
   }
   function checkOverflow() {
     requestAnimationFrame(() => {
-      overflow = [...paper.children].filter(
+      overflow = [...paper.querySelectorAll("button")].filter(
         (el) =>
           el.firstElementChild.offsetHeight > el.clientHeight + 2 ||
           el.scrollWidth > el.clientWidth + 2,
@@ -237,42 +286,169 @@
     bitmap.close();
     return canvas.toDataURL("image/jpeg", 0.84);
   }
-  function edit(c, value) {
+  function edit(c) {
+    const list = layout.cells.filter((cell) => !cell.link || cell === c);
+    const drafts = new Map();
+    const original = () => state.data.cells?.[idx]?.[c.ref] || { text: c.text };
     const input = create("textarea");
     input.className = "ao-field";
-    input.rows = 7;
+    input.rows = 4;
+    input.placeholder = "输入内容";
     input.maxLength = 32767;
-    input.value = value.text || "";
-    input.setAttribute("aria-label", "单元格内容");
     const upload = create("input");
     upload.type = "file";
     upload.accept = "image/jpeg,image/png,image/webp";
-    let image = value.image;
-    modal(names()[idx] + " · " + c.ref, "保存修改", async () => {
-      const data = structuredClone(state.data);
-      if (upload.files.length) image = await jpeg(upload.files[0], c);
-      if (image && input.value) throw Error("请先清空文字或移除图片");
-      const cells = ((data.cells ??= {})[idx] ??= {});
-      if (!image && input.value === c.text) delete cells[c.ref];
-      else cells[c.ref] = image ? { image, text: "" } : { text: input.value };
-      await save(data);
+    upload.hidden = true;
+    const photo = create("img");
+    photo.alt = "出品图预览";
+    const tools = create("div"), media = create("div"), address = create("strong");
+    tools.className = "cell-tools";
+    media.className = "cell-media";
+    address.setAttribute("aria-live", "polite");
+    function action(label, run) {
+      const button = create("button", label);
+      button.type = "button";
+      button.onclick = run;
+      return button;
+    }
+    let image, loading = false;
+    const prev = action("上一格", () => move(-1));
+    const next = action("下一格", () => move(1));
+    const reset = action("还原本格", () => {
+      drafts.delete(c.ref);
+      showCell();
     });
-    fields.append(input);
-    if (source() === 2 && c.x === 4 && c.y > 1) {
-      fields.append(create("p", "出品图"), upload);
-      if (image) {
-        const remove = create("button", "移除图片");
-        remove.type = "button";
-        remove.onclick = () => {
-          image = null;
-          remove.remove();
-        };
-        fields.append(remove);
+    const choose = action("添加图片", () => upload.click());
+    const remove = action("移除图片", () => {
+      image = undefined;
+      update();
+      input.focus();
+    });
+    const hint = create("small", "Tab 切换单元格　Ctrl / ⌘ + Enter 保存");
+    tools.append(address, prev, next, reset);
+    media.append(upload, choose, remove);
+    function update() {
+      const old = original();
+      if (input.value === (old.text || "") && image === old.image)
+        drafts.delete(c.ref);
+      else drafts.set(c.ref, image ? { image, text: "" } : { text: input.value });
+      reset.disabled = !drafts.has(c.ref) || loading;
+      prev.disabled = loading || c === list[0];
+      next.disabled = loading || c === list.at(-1);
+      choose.disabled = loading || !!input.value;
+      choose.title = input.value ? "清空文字后可添加图片" : "";
+      choose.textContent = loading ? "处理中…" : image ? "更换图片" : "添加图片";
+      remove.hidden = !image;
+      remove.disabled = loading;
+      photo.hidden = !image;
+      if (image && photo.getAttribute("src") !== image) photo.src = image;
+      input.hidden = !!image;
+      input.readOnly = loading;
+      $("#ok").disabled = loading || !drafts.size;
+      $("#ok").textContent = drafts.size > 1 ? "保存 " + drafts.size + " 处" : "保存";
+    }
+    function showCell() {
+      const value = drafts.get(c.ref) || original();
+      address.textContent = c.ref;
+      input.setAttribute("aria-label", c.ref + " 单元格内容");
+      input.value = value.text || "";
+      image = value.image;
+      media.hidden = !(source() === 2 && c.x === 4 && c.y > 1) && !image;
+      update();
+      fields.scrollTop = 0;
+      if (image) choose.focus();
+      else {
+        input.focus({ preventScroll: true });
+        if (matchMedia("(pointer: coarse)").matches)
+          input.setSelectionRange(input.value.length, input.value.length);
+        else input.select();
       }
     }
-    input.focus();
+    function move(step) {
+      const target = list[list.indexOf(c) + step];
+      if (!target || loading || busy) return;
+      c = target;
+      showCell();
+    }
+    upload.onchange = async () => {
+      const file = upload.files[0];
+      if (!file) return;
+      upload.value = "";
+      loading = true;
+      update();
+      try {
+        image = await jpeg(file, c);
+      } catch {
+        if (dialog.open && input.isConnected) error(Error("图片读取失败，请重新选择"));
+      } finally {
+        loading = false;
+        if (dialog.open && input.isConnected) update();
+      }
+    };
+    input.oninput = update;
+    dialog.classList.add("editor");
+    dialog.setAttribute("aria-labelledby", "sheet-title");
+    $("h2").id = "sheet-title";
+    modal(names()[idx], "保存", async () => {
+      if (!canEdit() || loading || !drafts.size) throw Error("暂时无法保存");
+      const data = structuredClone(state.data);
+      const cells = ((data.cells ??= {})[idx] ??= {});
+      for (const cell of list) {
+        const draft = drafts.get(cell.ref);
+        if (!draft) continue;
+        if (!draft.image && draft.text === cell.text) delete cells[cell.ref];
+        else cells[cell.ref] = draft;
+      }
+      fields.inert = true;
+      $("#ok").textContent = "保存中…";
+      try {
+        await save(data);
+      } finally {
+        fields.inert = false;
+        update();
+      }
+    });
+    fields.append(tools, input, photo, media, hint);
+    dialog.onkeydown = (event) => {
+      if (event.isComposing || busy) return;
+      if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
+        event.preventDefault();
+        $("#ok").click();
+      } else if (event.target === input && event.key === "Tab" &&
+                 !(event.shiftKey ? prev : next).disabled) {
+        event.preventDefault();
+        move(event.shiftKey ? -1 : 1);
+      }
+    };
+    const discard = (event) => {
+      if (busy || (drafts.size && !confirm("放弃 " + drafts.size + " 处未保存的修改？")))
+        event.preventDefault();
+    };
+    dialog.addEventListener("cancel", discard);
+    const screen = window.visualViewport;
+    function fit() {
+      dialog.style.setProperty("--editor-height", (screen?.height ?? innerHeight) + "px");
+      dialog.style.setProperty("--editor-top", (screen?.offsetTop ?? 0) + "px");
+    }
+    screen?.addEventListener("resize", fit);
+    screen?.addEventListener("scroll", fit);
+    dialog.addEventListener("close", () => {
+      screen?.removeEventListener("resize", fit);
+      screen?.removeEventListener("scroll", fit);
+      dialog.removeEventListener("cancel", discard);
+      dialog.onkeydown = null;
+      dialog.classList.remove("editor");
+      dialog.removeAttribute("aria-labelledby");
+      $("h2").removeAttribute("id");
+      $("#ok").disabled = false;
+      if (active && canEdit())
+        paper.querySelector('[data-ref="' + c.ref + '"]')?.focus();
+    }, { once: true });
+    fit();
+    showCell();
   }
   $("#copy").onclick = () => {
+    if (!canEdit()) return;
     const input = create("input");
     input.className = "ao-field";
     input.placeholder = "新工作表名称";
@@ -309,15 +485,12 @@
         const { items } = await sopRequest("history", { before });
         if (!dialog.open || !more.isConnected) return;
         for (const h of items) {
-          const b = create(
-            "button",
-            "版本 " +
-              h.rev +
-              "　" +
-              h.author +
-              "　" +
-              new Date(h.saved_at).toLocaleString(),
-          );
+          const description = `版本 ${h.rev}　${h.author}　${new Date(h.saved_at).toLocaleString()}`;
+          if (!canEdit()) {
+            more.before(create("p", description));
+            continue;
+          }
+          const b = create("button", description);
           b.type = "button";
           b.disabled = h.rev === state.rev;
           b.onclick = () => {
@@ -350,44 +523,8 @@
     dialog.addEventListener("close", () => dialog.classList.remove("preview"), {
       once: true,
     });
-    const [t, r, b, l] = layout.inset;
-    const width = 1122.52,
-      height = 793.7;
     for (const [i, page] of layout.pages.entries()) {
-      const sheet = create("div");
-      sheet.className = "sheet";
-      const ratio = Math.min(
-        (width - l - r) / layout.width,
-        (height - t - b) / (page.height + page.repeat),
-      );
-      const left = l + (width - l - r - layout.width * ratio) / 2,
-        top = t + (height - t - b - (page.height + page.repeat) * ratio) / 2;
-      function crop(start, size, offset) {
-        const clip = create("div"),
-          copy = paper.cloneNode(true);
-        copy.removeAttribute("id");
-        copy.className = "paper-copy";
-        copy.inert = true;
-        Object.assign(copy.style, {
-          zoom: 1,
-          position: "absolute",
-          top: -start + "px",
-        });
-        Object.assign(clip.style, {
-          position: "absolute",
-          overflow: "hidden",
-          left: left + "px",
-          top: top + offset * ratio + "px",
-          width: layout.width + "px",
-          height: size + "px",
-          transformOrigin: "top left",
-          transform: "scale(" + ratio + ")",
-        });
-        clip.append(copy);
-        sheet.append(clip);
-      }
-      if (page.repeat) crop(0, page.repeat, 0);
-      crop(page.top, page.height, page.repeat);
+      const sheet = SopExport.printPage(paper, layout, page);
       fields.append(
         create(
           "small",
@@ -395,41 +532,127 @@
         ),
         sheet,
       );
-      sheet.style.zoom = (fields.clientWidth - 8) / width;
+      sheet.style.zoom = (fields.clientWidth - 8) / sheet.offsetWidth;
     }
   };
-  $("#download").onclick = () => {
+  const download = $("#download"), formats = $("#formats");
+  function showFormats(open) {
+    open = open && canExport();
+    formats.hidden = !open;
+    download.setAttribute("aria-expanded", String(open));
+  }
+  download.onclick = () => showFormats(formats.hidden);
+  document.addEventListener("pointerdown", (e) => {
+    if (!formats.hidden && !e.target.closest(".export")) showFormats(false);
+  });
+  document.addEventListener("focusin", (e) => {
+    if (!formats.hidden && !e.target.closest(".export")) showFormats(false);
+  });
+  $(".export").onkeydown = (e) => {
+    if (e.key === "Escape") {
+      showFormats(false);
+      download.focus();
+    } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      showFormats(true);
+      const items = Array.from(formats.children);
+      const current = items.indexOf(e.target);
+      const next = e.key === "ArrowDown" ? current + 1 : current <= 0 ? items.length - 1 : current - 1;
+      items[next % items.length].focus();
+    }
+  };
+  formats.onclick = (e) => {
+    const option = e.target.closest("[data-format]");
+    if (!option || !canExport()) return;
+    const token = auth.session.sessionToken;
+    showFormats(false);
+    download.focus();
+    const format = option.dataset.format;
     const select = create("select");
+    select.className = "ao-field export-range";
+    select.setAttribute("aria-label", "导出范围");
     select.append(
       new Option("全部工作表", "all"),
       new Option("仅当前工作表", "one"),
     );
-    modal("导出 Excel", "下载", () => {
+    select.value = format === "xlsx" ? "all" : "one";
+    const hint = create("p");
+    hint.role = "status";
+    select.onchange = () => {
       const one = select.value === "one";
-      const blob = new Blob([book.output(state.data, one ? idx : null)], {
-        type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-      });
-      const a = create("a");
-      a.href = URL.createObjectURL(blob);
-      a.download =
-        (one ? names()[idx] : "今岭SOP新") + "-v" + state.rev + ".xlsx";
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(a.href), 30000);
+      hint.textContent = {
+        png: one ? "将当前工作表导出为一张 PNG 图片。" : "每张工作表生成一张 PNG 图片，打包为 ZIP 下载。",
+        xlsx: one ? "单表导出会移除跨表跳转。" : "保留工作表之间的跳转和打印设置。",
+        pdf: "按照打印预览的分页生成一个横向 A4 文件。",
+      }[format];
+    };
+    select.onchange();
+    modal("导出" + (format === "png" ? "图片" : " " + option.textContent), "下载", async () => {
+      function checkExport() {
+        if (!active || !allowed()) throw Error("denied");
+        if (!canExport()) throw Error("仅店长可导出产品 SOP");
+        if (token !== auth.session.sessionToken || !dialog.open || !select.isConnected)
+          throw Error("导出已取消");
+      }
+      checkExport();
+      const one = select.value === "one";
+      const sheets = names();
+      const indices = one ? [idx] : sheets.map((_, i) => i);
+      const progress = (n, total, page, pages) => {
+        checkExport();
+        hint.textContent = `正在导出工作表 ${n}/${total}` + (page ? ` · 第 ${page}/${pages} 页` : "");
+      };
+      select.disabled = true;
+      hint.textContent = "正在准备导出…";
+      $("#warning").textContent = "";
+      try {
+        await sopRequest("export");
+        checkExport();
+        let blob;
+        if (format === "xlsx") {
+          blob = new Blob([book.output(state.data, one ? idx : null)], {
+            type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+          });
+        } else {
+          blob = await SopExport.generate(format, indices, sheets, (index) => {
+            const grid = book.layout(source(index));
+            const copy = create("div");
+            copy.className = "paper-copy";
+            drawSheet(copy, grid, index);
+            return { paper: copy, layout: grid };
+          }, progress);
+          checkExport();
+          // Rendering multiple sheets can outlast a session or permission change.
+          await sopRequest("export");
+        }
+        checkExport();
+        const ext = blob.type === "application/zip" ? "zip" : format;
+        const a = create("a");
+        a.href = URL.createObjectURL(blob);
+        a.download = (one ? sheets[idx] : "今岭SOP新") + "-v" + state.rev + "." + ext;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 30000);
+      } finally {
+        select.disabled = false;
+        select.onchange();
+      }
     });
-    fields.append(
-      select,
-      create("p", "单表导出会移除跨表跳转。请在 WPS 打印预览中核对分页。"),
-    );
+    fields.append(select, hint);
   };
   $("input").oninput = directory;
   $("select").onchange = scale;
-  $("#menu").onclick = () => ui.classList.toggle("show");
+  $("#menu").onclick = () => showDirectory(!ui.classList.contains("show"));
   new ResizeObserver(scale).observe(viewport);
   try {
     await auth.start();
     if (!allowed()) return stop();
     auth.onChange(() => {
-      if (!allowed()) stop();
+      if (!allowed()) return stop();
+      if (book && editable !== canEdit()) {
+        dialog.close();
+        render();
+        syncStatus();
+      }
     });
     const [template, current] = await Promise.all([
       sopRequest("template"),

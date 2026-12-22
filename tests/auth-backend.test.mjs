@@ -13,6 +13,10 @@ test('protected auth database: credentials, atomic sessions, audit and password 
   t.after(() => db.close());
   await db.exec('create role anon; create role authenticated;');
   await db.exec(migration);
+  await db.exec(`create schema realtime;
+    create function realtime.send(jsonb,text,text,boolean) returns void
+    language plpgsql as $$ begin return; end $$;`);
+  await db.exec(readFileSync('apps/academy/sql/academy_sop.sql','utf8'));
   await db.query('select academy_private.import_accounts($1::jsonb)',[JSON.stringify({users:[person('manager','测试店长','manager'),person('staff','测试员工')]})]);
   const rpc = async (action,data={}) => (await db.query('select public.academy_auth($1,$2::jsonb) as result',[action,JSON.stringify(data)])).rows[0].result;
   assert.equal((await rpc('health')).enabled,false);
@@ -36,6 +40,27 @@ test('protected auth database: credentials, atomic sessions, audit and password 
     assert.equal(manager.user.pass,undefined); assert.equal(manager.user.salt,undefined);
     assert.equal((await rpc('people',creds(manager))).users.length,2);
     assert.equal((await rpc('people',{userId:'manager',sessionToken:'forged'})).ok,false);
+  });
+  await t.test('SOP access grants read access only, and only the verified manager can save', async () => {
+    const sop = async (action, params) => (await db.query(
+      'select public.academy_sop($1,$2::jsonb) as result', [action, JSON.stringify(params)]
+    )).rows[0].result;
+    const employee = creds(staff, 'device-staff');
+    assert.equal((await sop('read', employee)).error, 'denied');
+    assert.equal((await sop('export', employee)).error, 'denied');
+    const permissions = { notes:true, jlhcdh:true, schedule:true, feedback:true, dimensions:true, 'meat-template':true, sop:true };
+    assert.equal((await rpc('shortcuts', { ...creds(manager), targetId:'staff', permissions })).ok, true);
+    assert.equal((await sop('read', employee)).rev, 0);
+    assert.equal((await sop('export', { ...employee, role:'manager' })).error, 'read_only');
+    assert.deepEqual(await sop('export', creds(manager)), { ok:true });
+    assert.equal((await sop('read', employee)).rev, 0);
+    const data = { copies:[{ src:1, name:'总表副本' }] };
+    assert.equal((await sop('save', { ...employee, role:'manager', base:0, data })).error, 'read_only');
+    assert.equal((await sop('save', { ...creds(manager), base:0, data })).rev, 1);
+    assert.deepEqual(await sop('read', employee), { rev:1, data });
+    assert.equal((await sop('history', employee)).items.length, 2);
+    assert.equal((await sop('save', { ...employee, base:1, data:{} })).error, 'read_only');
+    assert.equal((await sop('read', employee)).rev, 1);
   });
   await t.test('same device logins reuse one session; another device replaces it atomically', async () => {
     assert.equal((await login()).sessionToken,manager.sessionToken);

@@ -26,6 +26,9 @@ main {
     env(safe-area-inset-bottom) env(safe-area-inset-left);
 }
 header,
+.workbook,
+.heading,
+.actions,
 #bar,
 footer,
 section {
@@ -42,19 +45,84 @@ dialog {
 }
 header,
 #bar {
-  padding: 6px 16px;
+  padding: 0 8px 0 16px;
   flex-wrap: wrap;
+  gap: 0;
+  font-size: .875rem;
+  border-bottom: 1px solid var(--line);
+}
+header {
+  padding-block: 2px;
+}
+.workbook {
+  flex: 1 1 12rem;
+  gap: 0;
+  min-width: 0;
+  min-height: 44px;
+}
+.heading {
+  flex-wrap: wrap;
+  gap: 0 12px;
+  min-width: 0;
+  line-height: 1.35;
+}
+.actions {
+  margin-left: auto;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0;
+}
+.export {
+  position: relative;
+}
+#download {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+#download[aria-expanded="true"] svg {
+  transform: rotate(180deg);
+}
+#formats {
+  position: absolute;
+  right: 0;
+  top: 100%;
+  min-width: 8rem;
+  max-height: 60dvh;
+  padding: 4px;
+  border-radius: 12px;
+}
+#formats button {
+  display: block;
+  width: 100%;
+  padding-inline: 12px;
+  text-align: left;
+  color: inherit;
+}
+#fields .export-range {
+  width: 100%;
+}
+header button,
+#bar button,
+#bar select {
+  padding-inline: 8px;
+  border-radius: 8px;
 }
 h1,
 h2 {
-  font-size: 20px;
   margin: 0;
+  font-size: 1.25rem;
 }
-small,
-#status {
+h1 {
+  font-size: 1.125rem;
+  font-weight: 600;
+}
+small {
   color: var(--ao-muted);
-  font-size: 13px;
-  margin-right: auto;
+  font-size: .8125rem;
+}
+#status {
+  overflow-wrap: anywhere;
 }
 button,
 select {
@@ -109,12 +177,15 @@ article {
   flex: 1;
 }
 #bar strong {
-  font-size: 16px;
+  font-size: 1rem;
+  font-weight: 500;
   margin-right: auto;
+  padding-block: 6px;
+  overflow-wrap: anywhere;
 }
-#bar button,
 #bar select {
-  font-size: 14px;
+  color: var(--ao-text);
+  text-align: right;
 }
 #overflow {
   color: var(--warn, #ae6300);
@@ -133,6 +204,21 @@ article {
   background: white;
   box-shadow: 0 3px 15px #0002;
 }
+.sheet-grid {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+@media (prefers-contrast: more) {
+  #paper .sheet-grid path {
+    stroke: #191c20;
+  }
+}
+:is(#paper, .paper-copy) button:disabled {
+  opacity: 1;
+  -webkit-text-fill-color: currentColor;
+}
 :is(#paper, .paper-copy) button {
   position: absolute;
   display: flex;
@@ -146,7 +232,7 @@ article {
   line-height: 1.12;
   border-radius: 0;
 }
-#paper button:hover,
+#paper button:enabled:hover,
 #paper button:focus-visible {
   outline: 2px solid #007aff;
   outline-offset: -2px;
@@ -192,9 +278,19 @@ textarea {
   font: inherit;
   min-height: 44px;
 }
-@media (max-width: 760px) {
+@media (max-width: 1100px), (pointer: coarse) {
+  #viewport {
+    padding: 6px 0;
+  }
+  #paper {
+    box-shadow: none;
+  }
   #menu {
-    display: block;
+    display: grid;
+    place-items: center;
+    margin-left: -12px;
+    margin-right: 4px;
+    color: var(--ao-text);
   }
   aside {
     display: none;
@@ -206,18 +302,29 @@ textarea {
   .show aside {
     display: flex;
   }
-  header,
-  #bar {
-    padding: 4px 8px;
-    gap: 0;
+}
+@media (max-width: 540px) {
+  .workbook {
+    flex-basis: 8rem;
   }
-  header button {
-    font-size: 14px;
+  .heading {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+  h1 {
+    font-size: 1.0625rem;
   }
   #status {
-    width: 100%;
-    order: 2;
-    padding: 4px 10px;
+    font-size: .75rem;
+  }
+  header,
+  #bar {
+    font-size: .8125rem;
+  }
+  header button,
+  #bar button,
+  #bar select {
+    padding-inline: 6px;
   }
 }
 
@@ -235,27 +342,116 @@ dialog.preview {
   margin: 10px 0 22px;
   overflow: hidden;
 }
-@media (max-width: 760px) {
-  header h1 {
-    font-size: 17px;
-  }
-  header button,
-  #bar button {
-    font-size: 13px;
-    padding: 0 6px;
-  }
-  header h1 {
-    margin-right: auto;
-  }
-  #bar strong {
-    width: 100%;
-  }
-  #bar select {
-    margin-left: auto;
-  }
-}
 
 :is(#paper, .paper-copy) button span {
   flex: none;
   display: block;
+}
+
+dialog.editor[open] {
+  position: fixed;
+  inset: var(--editor-top) 0 auto;
+  margin: 0 auto;
+  top: calc(var(--editor-top) + var(--editor-height) / 2);
+  transform: translateY(-50%);
+  width: min(94vw, 560px);
+  max-height: var(--editor-height);
+  padding: 0;
+}
+.editor form {
+  display: flex;
+  flex-direction: column;
+  max-height: inherit;
+}
+.editor h2 {
+  font-size: 1.125rem;
+  margin: 18px 20px 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  flex: none;
+}
+.editor #fields {
+  margin: 0;
+  max-height: none;
+  padding: 0 20px 8px;
+  overscroll-behavior: contain;
+}
+.cell-tools, .cell-media {
+  display: flex;
+  align-items: center;
+  margin-inline: -8px;
+  flex-wrap: wrap;
+}
+.cell-tools strong {
+  margin: 0 auto 0 8px;
+  font-size: .9375rem;
+  color: var(--ao-muted);
+  font-weight: 500;
+}
+.editor #fields button {
+  width: auto;
+  padding-inline: 8px;
+  color: var(--ao-accent);
+}
+.editor textarea {
+  display: block;
+  line-height: 1.55;
+  padding: 12px;
+  resize: vertical;
+  height: clamp(84px, 24dvh, 240px);
+  max-height: 48dvh;
+  font-size: max(16px, 1rem);
+}
+.editor img {
+  display: block;
+  width: 100%;
+  height: min(24dvh, 220px);
+  object-fit: contain;
+}
+.editor small {
+  display: block;
+  margin-top: 10px;
+  color: var(--ao-muted);
+  font-size: .8125rem;
+}
+.editor footer {
+  flex: none;
+  margin: 0;
+  justify-content: space-between;
+  padding: 8px 16px;
+  border-top: 1px solid var(--line);
+  flex-wrap: wrap;
+}
+.editor #ok {
+  font-weight: 600;
+  padding-inline: 16px;
+}
+@media (max-width: 640px), (pointer: coarse) {
+  dialog.editor[open] {
+    top: calc(var(--editor-top) + var(--editor-height));
+    transform: translateY(-100%);
+    width: 100%;
+    max-width: 100vw;
+    border-radius: 18px 18px 0 0;
+    padding-inline: env(safe-area-inset-left) env(safe-area-inset-right);
+  }
+  .editor footer {
+    padding-bottom: max(8px, env(safe-area-inset-bottom));
+  }
+  .editor small {
+    display: none;
+  }
+  .editor textarea {
+    resize: none;
+    height: clamp(80px, calc(var(--editor-height) - 168px), 170px);
+  }
+}
+.editor textarea.ao-field {
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--ao-surface) 94%, var(--ao-muted));
+}
+.editor textarea:focus-visible {
+  outline: 2px solid var(--ao-accent);
+  outline-offset: 1px;
 }

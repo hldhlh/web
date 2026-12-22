@@ -6738,3 +6738,5 @@ textarea:focus-visible {
 
 /* Allow the embedded schedule to use the available desktop width. */
 .app.schedule-mode.embedded-mode .view { max-width: 1180px; }
+
+.app.sop-mode.embedded-mode .view { max-width: none; }
