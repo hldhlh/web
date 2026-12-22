@@ -360,7 +360,26 @@
       if (!touchEditor.matches) input.focus();
     });
     const hint = create("small", "Tab 切换单元格　Ctrl / ⌘ + Enter 保存");
-    tools.append(address, prev, next, reset);
+    function icon(button, path) {
+      button.title = button.textContent;
+      button.setAttribute("aria-label", button.title);
+      const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      svg.setAttribute("viewBox", "0 0 24 24");
+      svg.setAttribute("aria-hidden", "true");
+      const stroke = document.createElementNS(svg.namespaceURI, "path");
+      stroke.setAttribute("d", path);
+      svg.append(stroke);
+      button.replaceChildren(svg);
+    }
+    icon(prev, "M15 5l-7 7 7 7");
+    icon(next, "M9 5l7 7-7 7");
+    icon(reset, "M9 4L3 10l6 6M4 10h10a7 7 0 0 1 7 7v2");
+    tools.append(prev, address, next, reset);
+    const spot = create("div");
+    spot.className = "cell-spot";
+    spot.setAttribute("aria-hidden", "true");
+    document.body.append(spot);
+    const initialScroll = [viewport.scrollLeft, viewport.scrollTop];
     media.append(upload, choose, remove);
     function update() {
       const old = original();
@@ -392,6 +411,9 @@
       update();
       fields.scrollTop = 0;
       input.scrollTop = 0;
+      const cell = paper.querySelector('[data-ref="' + c.ref + '"]');
+      cell.scrollIntoView({ block: "nearest", inline: "nearest" });
+      fit();
       if (touchEditor.matches) input.blur();
       else if (image) choose.focus();
       else {
@@ -434,16 +456,17 @@
         if (!draft.image && draft.text === cell.text) delete cells[cell.ref];
         else cells[cell.ref] = draft;
       }
-      fields.inert = true;
+      fields.inert = tools.inert = true;
       $("#ok").textContent = "保存中…";
       try {
         await save(data);
       } finally {
-        fields.inert = false;
+        fields.inert = tools.inert = false;
         update();
       }
     });
-    fields.append(tools, input, photo, media, hint);
+    $("#cancel").after(tools);
+    fields.append(input, photo, media, hint);
     dialog.onkeydown = (event) => {
       if (event.isComposing || busy) return;
       if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
@@ -471,25 +494,55 @@
       const height = Math.max(0, bottom - top);
       dialog.style.setProperty("--editor-height", height + "px");
       dialog.style.setProperty("--editor-top", top + "px");
-      dialog.classList.toggle("compact", height < 310);
+      const cell = paper.querySelector('[data-ref="' + c.ref + '"]');
+      if (!cell) return;
+      const edge = viewport.getBoundingClientRect().top;
+      const gap = touchEditor.matches ? Math.max(0, dialog.offsetTop + dialog.offsetHeight + 10 - edge) : 0;
+      viewport.style.paddingTop = gap ? gap + "px" : "";
+      if (gap) {
+        const delta = cell.getBoundingClientRect().top - edge - gap;
+        if (delta < -1) viewport.scrollTop += Math.floor(delta);
+      }
+      const rect = cell.getBoundingClientRect();
+      Object.assign(spot.style, {
+        left: rect.left + "px", top: rect.top + "px",
+        width: rect.width + "px", height: rect.height + "px",
+      });
+      const x = rect.left + rect.width / 2;
+      const left = Math.max(8, Math.min(innerWidth - dialog.offsetWidth - 8, x - dialog.offsetWidth / 2));
+      const below = rect.bottom + 10;
+      const above = rect.top - dialog.offsetHeight - 10;
+      const y = below + dialog.offsetHeight <= bottom - 8 ? below : above;
+      dialog.style.setProperty("--cell-left", left + "px");
+      dialog.style.setProperty("--cell-top", Math.max(top + 8, y) + "px");
+      dialog.style.setProperty("--origin", (x - left) + "px " + (y === below ? "0%" : "100%"));
     }
+    const observer = new ResizeObserver(fit);
+    observer.observe(dialog);
+    observer.observe(paper);
+    viewport.addEventListener("scroll", fit);
     window.addEventListener("resize", fit);
     screen?.addEventListener("resize", fit);
     screen?.addEventListener("scroll", fit);
     dialog.addEventListener("close", () => {
+      observer.disconnect();
+      viewport.removeEventListener("scroll", fit);
+      viewport.style.paddingTop = "";
+      if (touchEditor.matches) viewport.scrollTo(...initialScroll);
+      spot.remove();
+      tools.remove();
       window.removeEventListener("resize", fit);
       screen?.removeEventListener("resize", fit);
       screen?.removeEventListener("scroll", fit);
       dialog.removeEventListener("cancel", discard);
       dialog.onkeydown = null;
-      dialog.classList.remove("editor", "compact");
+      dialog.classList.remove("editor");
       dialog.removeAttribute("aria-labelledby");
       $("h2").removeAttribute("id");
       $("#ok").disabled = false;
       if (active && canEdit())
-        paper.querySelector('[data-ref="' + c.ref + '"]')?.focus();
+        paper.querySelector('[data-ref="' + c.ref + '"]')?.focus({ preventScroll: touchEditor.matches });
     }, { once: true });
-    fit();
     showCell();
   }
   $("#copy").onclick = () => {
