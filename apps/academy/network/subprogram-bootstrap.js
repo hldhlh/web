@@ -3,6 +3,7 @@
 
   const appName = document.currentScript?.dataset.app;
   const applications = {
+    sop: { runtimeFlag: "SOP_USES_PARENT_RUNTIME", error: "产品 SOP 加载失败" },
     schedule: { runtimeFlag: "SCHEDULE_USES_PARENT_RUNTIME", error: "排班程序加载失败" },
     feedback: { runtimeFlag: "FEEDBACK_USES_PARENT_RUNTIME", error: "问题反馈程序加载失败" }
   };

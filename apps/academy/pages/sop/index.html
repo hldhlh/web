@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#f2f2f7">
+  <title>产品 SOP · Auto Office</title>
+  <script type="application/json" id="app-assets">{"./app.js":"./app.js","../../framework/stable-view.js":"../../framework/stable-view.js","../../network/save-status.js":"../../network/save-status.js","../../../network.js":"../../../network.js","../../network/reliable-store.js":"../../network/reliable-store.js","../../network/store.js":"../../network/store.js","../../network/secure-auth.js":"../../network/secure-auth.js","../../network/auth.js":"../../network/auth.js","../../../vendor/supabase.min.js":"../../../vendor/supabase.min.js"}</script>
+  <link rel="preload" href="./app.js" as="script">
+  <link rel="preload" href="../../framework/stable-view.js" as="script">
+  <link rel="preload" href="../../network/save-status.js" as="script">
+  <link rel="stylesheet" href="../../ui/subprograms/bootstrap.css?v=__BUILD_VERSION__">
+  <script>
+    const sopTheme = localStorage.getItem("app-theme") || "light";
+    document.documentElement.dataset.theme = sopTheme;
+    document.querySelector('meta[name="theme-color"]').content = sopTheme === "dark" ? "#111315" : "#f2f2f7";
+    window.ACADEMY_CONFIG = {
+      authMode: "server-v1",
+      url: "https://fmxddvjgkykuqwmasigo.supabase.co",
+      key: "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImZteGRkdmpna3lrdXF3bWFzaWdvIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NDQwNDMzMjcsImV4cCI6MjA1OTYxOTMyN30.XCU4-03oajGh6M2-PNiBotCZSIDn_nJXkIC0Thjjfqo",
+      bucket: "cloud-files",
+      object: "academy/state.json",
+      table: "academy_progress"
+    };
+    window.APP_NETWORK_ENDPOINTS = Array.isArray(window.ACADEMY_NETWORK_ENDPOINTS)
+      ? window.ACADEMY_NETWORK_ENDPOINTS
+      : (Array.isArray(window.APP_NETWORK_ENDPOINTS) ? window.APP_NETWORK_ENDPOINTS : []);
+  </script>
+  <link rel="stylesheet" href="../../ui/subprograms/sop.css">
+  <link rel="stylesheet" href="../../ui/appearance.css?v=__BUILD_VERSION__">
+  <link rel="stylesheet" href="../../ui/save-status.css">
+<link rel="stylesheet" href="../../ui/core.css?v=__BUILD_VERSION__">
+</head>
+<body>
+<p id="sync-status" role="status">正在验证产品 SOP 访问权限…</p>
+<main hidden>
+<header><button id="menu">目录</button><h1>产品 SOP</h1><small id="status" role="status"></small>
+<button id="history">历史版本</button><button id="copy">复制新建</button><button id="download" class="ao-control">导出 Excel</button></header>
+<section><aside><input class="ao-field" type="search" aria-label="搜索工作表" placeholder="搜索菜品或工作表"><nav></nav></aside>
+<article><div id="bar"><strong></strong><button id="preview">打印预览</button><button id="overflow"></button><select aria-label="缩放"><option value="0">适合宽度</option><option>75%</option><option>100%</option><option>125%</option><option>150%</option></select></div>
+<div id="viewport"><div id="paper"></div></div></article></section>
+</main>
+<dialog><form><h2></h2><div id="fields"></div><footer><button type="button" id="cancel">取消</button><button class="ao-control" id="ok">保存</button></footer></form></dialog>
+<script src="../../../vendor/fflate.min.js"></script>
+<script src="./workbook.js"></script>
+<script src="../../network/sop.js"></script>
+<script src="../../network/subprogram-bootstrap.js" data-app="sop"></script>
+</body></html>

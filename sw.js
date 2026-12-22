@@ -22,6 +22,7 @@ const SHELL = [
   './apps/academy/dashboard-workbench.js',
   './apps/academy/network/reliable-store.js',
   './apps/academy/network/store.js',
+  './apps/academy/network/sop.js',
   './apps/academy/network/save-status.js',
   './apps/academy/ui/save-status.css',
   './apps/vista/icon.svg',

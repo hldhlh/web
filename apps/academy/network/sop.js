@@ -1,0 +1,36 @@
+window.sopRequest = async (action, params = {}) => {
+  const session = AcademyAuth.session;
+  if (!AcademyAuth.secure || !AcademyAuth.canShortcut(session, "sop"))
+    throw Error("denied");
+  const request = window.APP_NETWORK?.request || window.fetch.bind(window);
+  const response = await request(
+    ACADEMY_CONFIG.url + "/rest/v1/rpc/academy_sop",
+    {
+      method: "POST",
+      cache: "no-store",
+      appNetworkSelectedRoute: true,
+      appNetworkReadOnly: action !== "save",
+      signal: AbortSignal.timeout(30000),
+      headers: AcademyStore.headers({ "Content-Type": "application/json" }),
+      body: JSON.stringify({
+        p_action: action,
+        p_data: {
+          ...params,
+          userId: session.id,
+          sessionToken: session.sessionToken,
+          sessionVersion: session.sessionVersion,
+          deviceId: session.deviceId,
+        },
+      }),
+    },
+  );
+  if (!response.ok) throw Error("数据库请求失败，请检查网络后重试");
+  const result = await response.json();
+  if (
+    session.sessionToken !== AcademyAuth.session?.sessionToken ||
+    result?.error === "denied"
+  )
+    throw Error("denied");
+  if (!result || result.error) throw Error(result?.error || "未找到模板或版本");
+  return result;
+};

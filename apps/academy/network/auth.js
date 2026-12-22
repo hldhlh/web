@@ -1,5 +1,6 @@
 window.AcademyAuth = (() => {
   const shortcuts = Object.freeze([
+    { id: "sop", title: "产品 SOP", icon: "sop", src: "./pages/sop/index.html" },
     { id: "notes", title: "门店笔记", icon: "notes", src: "./pages/notes/index.html" },
     { id: "jlhcdh", title: "订货表", icon: "exam", src: "./pages/jlhcdh/index.html" },
     { id: "schedule", title: "排班", icon: "schedule", src: "./pages/schedule/index.html" },
@@ -9,10 +10,10 @@ window.AcademyAuth = (() => {
     { id: "meat-template", title: "报货模版", icon: "stockReport", src: "./pages/meat-template/index.html" }
   ].map(Object.freeze));
   function shortcutAccess(value) {
-    return Object.fromEntries(shortcuts.map(({ id }) => [id, value?.[id] !== false]));
+    return Object.fromEntries(shortcuts.map(({ id }) => [id, id === "sop" ? value?.sop === true : value?.[id] !== false]));
   }
   function canShortcut(user, id) {
-    return shortcuts.some(item => item.id === id) && canEnter(user) && (isManager(user) || user.shortcutAccess?.[id] !== false);
+    return shortcuts.some(item => item.id === id) && canEnter(user) && (isManager(user) || (id === "sop" ? user.shortcutAccess?.sop === true : user.shortcutAccess?.[id] !== false));
   }
   if (window.ACADEMY_CONFIG?.authMode === 'server-v1') {
     return window.AcademySecureAuth.create({ shortcuts, canShortcut, canEnter, canFull, isManager });

@@ -101,3 +101,11 @@ test('store model uses existing shortcut permission rules', () => {
   assert.equal(auth.canShortcut({ role: 'staff', access: 'full', shortcutAccess: { 'store-model': false } }, 'store-model'), false);
   assert.equal(auth.canShortcut({ role: 'staff', access: 'blocked' }, 'store-model'), false);
 });
+test('product SOP requires explicit permission for non-managers', () => {
+  const { auth } = fixture();
+  for (const [role, access, sop, expected] of [
+    ['manager', 'full', false, true], ['manager', 'blocked', true, false],
+    ['staff', 'full', undefined, false], ['staff', 'basic', true, true],
+    ['staff', 'full', false, false], ['staff', 'blocked', true, false]
+  ]) assert.equal(auth.canShortcut({ role, access, shortcutAccess: { sop } }, 'sop'), expected);
+});
