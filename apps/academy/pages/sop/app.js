@@ -162,8 +162,12 @@
     checkOverflow();
     const style = getComputedStyle(viewport);
     const width = viewport.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
-    paper.style.zoom = parseInt($("select").value) / 100 ||
+    const ratio = parseInt($("select").value) / 100 ||
       (width > 0 ? width / layout.width : 1);
+    // Scale the finished layout without reflowing text at fractional font sizes.
+    $("#paper-size").style.width = layout.width * ratio + "px";
+    $("#paper-size").style.height = layout.height * ratio + "px";
+    paper.style.transform = "scale(" + ratio + ")";
   }
   function render() {
     if (idx >= names().length) idx = 1;
@@ -179,6 +183,8 @@
   }
   function drawSheet(target, grid, index) {
     target.replaceChildren();
+    target.style.transform = "";
+    const buttons = [];
     target.style.width = grid.width + "px";
     target.style.height = grid.height + "px";
     for (const c of grid.cells) {
@@ -204,6 +210,7 @@
         width: c.width + "px",
         height: c.height + "px",
       });
+      buttons.push(el);
       target.append(el);
       if (target !== paper) continue;
       el.onclick = () => {
@@ -216,6 +223,33 @@
         }
         if (canEdit()) edit(c);
       };
+    }
+    // Export sheets must be measured in the same CSS context as the live sheet.
+    const detached = !target.isConnected;
+    if (detached) {
+      target.style.visibility = "hidden";
+      target.style.position = "fixed";
+      document.body.append(target);
+    }
+    try {
+      const required = new Map();
+      for (const el of buttons) {
+        const text = el.firstElementChild;
+        if (text.tagName === "SPAN" && text.textContent)
+          required.set(el.dataset.ref, Math.ceil(text.getBoundingClientRect().height) + 4);
+      }
+      grid.fitRows(required);
+      target.style.height = grid.height + "px";
+      grid.cells.forEach((cell, i) => {
+        buttons[i].style.top = cell.top + "px";
+        buttons[i].style.height = cell.height + "px";
+      });
+    } finally {
+      if (detached) {
+        target.remove();
+        target.style.visibility = "";
+        target.style.position = "";
+      }
     }
     drawGrid(target, grid);
   }
@@ -534,16 +568,26 @@
     dialog.addEventListener("close", () => dialog.classList.remove("preview"), {
       once: true,
     });
+    const resize = new ResizeObserver((entries) => {
+      for (const { target, contentRect } of entries) {
+        const sheet = target.firstElementChild;
+        sheet.style.transform = "scale(" + contentRect.width / parseFloat(getComputedStyle(sheet).width) + ")";
+      }
+    });
+    dialog.addEventListener("close", () => resize.disconnect(), { once: true });
     for (const [i, page] of layout.pages.entries()) {
       const sheet = SopExport.printPage(paper, layout, page);
+      const frame = create("div");
+      frame.className = "preview-page";
+      frame.append(sheet);
       fields.append(
         create(
           "small",
           "第 " + (i + 1) + " 页 / 共 " + layout.pages.length + " 页",
         ),
-        sheet,
+        frame,
       );
-      sheet.style.zoom = (fields.clientWidth - 8) / sheet.offsetWidth;
+      resize.observe(frame);
     }
   };
   const download = $("#download"), formats = $("#formats");

@@ -71,7 +71,7 @@ window.SopBook = (() => {
         textAlign: attr(align, "horizontal") || "left",
         justifyContent:
           { center: "center", top: "start" }[attr(align, "vertical")] || "end",
-        whiteSpace: attr(align, "wrapText") === "1" ? "pre-wrap" : "pre",
+        whiteSpace: "pre-wrap",
       };
       const edges = {};
       for (const side of ["left", "top", "right", "bottom"]) {
@@ -210,7 +210,7 @@ window.SopBook = (() => {
         areas.matchAll(/\$[A-Z]\$(\d+):\$[A-Z]\$(\d+)/g),
         (m) => [+m[1] - 1, +m[2]],
       );
-      const pages = (ranges.length ? ranges : [[0, heights.length]]).map(
+      const pages = () => (ranges.length ? ranges : [[0, heights.length]]).map(
         ([a, b]) => ({
           top: sum(heights, 0, a),
           height: sum(heights, a, b),
@@ -226,8 +226,27 @@ window.SopBook = (() => {
         lines: gridLines(cells, borders, widths, heights),
         width: sum(widths, 0),
         height: sum(heights, 0),
-        pages,
+        pages: pages(),
         inset,
+        fitRows(required) {
+          // Grow the last row of a merged range only by the missing height.
+          let changed = false;
+          for (const { y, v, ref } of cells) {
+            if (!required.has(ref)) continue;
+            const extra = required.get(ref) - sum(heights, y, v + 1);
+            if (extra <= 0) continue;
+            heights[v] += extra;
+            changed = true;
+          }
+          if (!changed) return;
+          for (const cell of cells) {
+            cell.top = sum(heights, 0, cell.y);
+            cell.height = sum(heights, cell.y, cell.v + 1);
+          }
+          this.height = sum(heights, 0);
+          this.pages = pages();
+          this.lines = gridLines(cells, borders, widths, heights);
+        },
       };
     }
     function output(data, only) {

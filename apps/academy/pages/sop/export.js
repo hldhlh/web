@@ -18,7 +18,7 @@ window.SopExport = (() => {
       copy.className = "paper-copy";
       copy.inert = true;
       Object.assign(copy.style, {
-        zoom: 1,
+        transform: "none",
         position: "absolute",
         top: -start + "px",
       });

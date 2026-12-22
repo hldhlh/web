@@ -198,8 +198,12 @@ article {
   background: color-mix(in srgb, var(--ao-muted) 16%, var(--ao-surface));
   padding: 16px;
 }
-#paper {
+#paper-size {
   margin: auto;
+  overflow: clip;
+}
+#paper {
+  transform-origin: top left;
   position: relative;
   background: white;
   box-shadow: 0 3px 15px #0002;
@@ -220,6 +224,8 @@ article {
   -webkit-text-fill-color: currentColor;
 }
 :is(#paper, .paper-copy) button {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
   position: absolute;
   display: flex;
   flex-direction: column;
@@ -334,12 +340,18 @@ dialog.preview {
 .preview #fields {
   max-height: 72dvh;
 }
+.preview-page {
+  position: relative;
+  aspect-ratio: 1122.52 / 793.7;
+  overflow: clip;
+  margin: 10px 0 22px;
+}
 .sheet {
   width: 1122.52px;
   height: 793.7px;
   background: white;
-  position: relative;
-  margin: 10px 0 22px;
+  position: absolute;
+  transform-origin: top left;
   overflow: hidden;
 }
 
