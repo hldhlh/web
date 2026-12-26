@@ -9,8 +9,8 @@ async page => {
   const host=`<!doctype html><html><head><meta charset="utf-8"></head><body style="margin:0"><script>
   window.AcademyAuth={session:{id:'A',name:'员工A'},canShortcut:()=>true,onChange:()=>()=>{}};
   window.ACADEMY_CONFIG={url:'https://dimension-preview.invalid',key:'test',bucket:'test',table:'academy_progress'};
-  window.AcademyStore={origin:()=>ACADEMY_CONFIG.url,headers:x=>x||{},objectUrl:path=>ACADEMY_CONFIG.url+'/storage/'+path};
-  window.supabase={createClient:()=>({channel:()=>({on(){return this},subscribe(fn){queueMicrotask(()=>fn('SUBSCRIBED'));return this},send:()=>Promise.resolve()}),removeAllChannels(){}})};
+  window.AcademyStore={origin:()=>ACADEMY_CONFIG.url,headers:x=>x||{},objectUrl:path=>ACADEMY_CONFIG.url+'/storage/'+path,realtimeClient:()=>window.supabase.createClient(),poll:()=>({stop(){}})};
+  window.supabase={createClient:()=>({channel:()=>({on(){return this},subscribe(fn){queueMicrotask(()=>fn('SUBSCRIBED'));return this},send:()=>Promise.resolve(),unsubscribe(){}}),removeAllChannels(){}})};
   </script><iframe title="尺寸标注" src="/apps/academy/pages/dimensions/index.html" style="width:100%;height:100vh;border:0"></iframe></body></html>`;
   let sample, largeSample;
   await page.route(origin+'/preview-fixtures',route=>route.fulfill({contentType:'text/html',body:'<!doctype html><title>Preview fixtures</title>'}));
@@ -50,8 +50,10 @@ async page => {
   if(requests.some(p=>p.includes(id(1))&&p.includes('/optimized')))throw Error('Healthy timestamp thumbnail fetched full image');
   if(requests.some(p=>p.includes(id(18))))throw Error('Offscreen image was fetched eagerly');
   const previous=requests.filter(p=>p.includes(id(1))).length;
+  const firstCard=await frame.locator('.project-card').first().elementHandle();
   await frame.locator('#projectSearch').fill('时间戳');await frame.locator('.project-preview img').waitFor({state:'visible'});
   if(requests.filter(p=>p.includes(id(1))).length!==previous)throw Error('Preview cache missed after filtering');
+  if(!await firstCard.evaluate(card=>card===document.querySelector('.project-card')))throw Error('Filtering replaced an unchanged project card');
   await frame.locator('#projectSearch').fill('');offline=false;await frame.evaluate(()=>window.dispatchEvent(new Event('online')));
   await frame.waitForFunction(()=>[...document.querySelectorAll('.project-preview img')].slice(0,6).every(img=>img.naturalWidth>0&&!img.hidden));
   await page.screenshot({path:'output/playwright/dimensions-previews-fixed.png',animations:'disabled'});

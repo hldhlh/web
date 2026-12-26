@@ -101,3 +101,24 @@ test('a lost login response gives network guidance and preserves the existing se
   await assert.rejects(f.auth.login('测试员工','password'), /检查网络连接后重试/);
   assert.equal(f.auth.session.sessionToken, 'old-token');
 });
+
+test('workbench startup can finish after verification while people refresh in the background', async () => {
+  const f = fixture();
+  const verify = deferred();
+  const people = deferred();
+  f.state.reply = action => action === 'verify' ? verify.promise : people.promise;
+
+  const startup = f.auth.start({ waitForPeople: false });
+  assert.deepEqual(f.state.calls.map(call => call.action), ['verify']);
+  verify.resolve({ ok: true, user: f.user });
+
+  assert.equal((await startup).id, f.user.id);
+  assert.deepEqual(f.state.calls.map(call => call.action), ['verify', 'people']);
+  const refresh = f.auth.peoplePending;
+  assert.ok(refresh);
+
+  people.resolve({ ok: true, users: [f.user] });
+  await refresh;
+  assert.equal(f.auth.peoplePending, null);
+  assert.equal(f.auth.list()[0].id, f.user.id);
+});

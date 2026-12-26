@@ -177,7 +177,7 @@ window.AcademySecureAuth = (() => {
       });
       return channel;
     }
-    async function start() {
+    async function start({ waitForPeople = true } = {}) {
       if (started) return session;
       started = true; connectRealtime();
       const resume = () => { if (!document.hidden && window.navigator?.onLine !== false) { verifySession(); pull().catch(() => {}); } };
@@ -186,15 +186,22 @@ window.AcademySecureAuth = (() => {
       window.addEventListener('app-network-recovered',resume);
       window.AcademyStore.poll(verifySession, { interval:15000 });
       window.AcademyStore.poll(pull, { interval: () => channel?.connected ? 60000 : 15000 });
-      // Both RPCs authenticate independently. Fetch them concurrently while
-      // preserving start()'s contract: account and people data are ready together.
-      await Promise.all([verifySession(), pull().catch(() => {})]);
+      const verified = verifySession();
+      if (waitForPeople) {
+        await Promise.all([verified, pull().catch(() => {})]);
+      } else {
+        // Start the background refresh after verification so its profile cannot
+        // accidentally render an unverified saved account during startup.
+        await verified;
+        pull().catch(() => {});
+      }
       return session;
     }
     return {
       ...helpers, get session() { return session; }, secure:true,
       login:(name,password) => authenticate('login',name,password), register:(name,password) => authenticate('register',name,password),
       logout, changePassword, setAccess, setShortcutAccess, verifySession, pull, start, connectRealtime, consumeNotice,
+      get peoplePending() { return peopleTask?.generation === generation ? peopleTask.promise : null; },
       list:() => users, onChange:fn => { listeners.add(fn); return () => listeners.delete(fn); },
       loginEvents:filters => privileged('events',filters || {})
     };

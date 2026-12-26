@@ -27,22 +27,31 @@
   </script>
   <link rel="stylesheet" href="./ui/app-layout.css?v=__BUILD_VERSION__">
   <link rel="preload" href="../network.js?v=__BUILD_VERSION__" as="script">
-  <link rel="preload" href="../vendor/supabase.min.js" as="script">
   <link rel="preload" href="./app.js?v=__BUILD_VERSION__" as="script">
-  <link rel="prefetch" href="./pages/schedule/index.html">
-  <link rel="prefetch" href="./ui/subprograms/schedule.css" as="style">
-  <link rel="prefetch" href="./network/subprogram-bootstrap.js" as="script">
-  <link rel="prefetch" href="./pages/schedule/app.js" as="script">
-  <link rel="prefetch" href="./pages/sop/index.html">
-  <link rel="prefetch" href="./pages/feedback/index.html">
-  <link rel="prefetch" href="./ui/subprograms/feedback.css" as="style">
-  <link rel="prefetch" href="./pages/feedback/app.js" as="script">
+  <template id="subprogram-prefetch">
+    <link data-shortcuts="schedule" rel="prefetch" href="./pages/schedule/index.html">
+    <link data-shortcuts="schedule" rel="prefetch" href="./ui/subprograms/schedule.css" as="style">
+    <link data-shortcuts="schedule feedback" rel="prefetch" href="./network/subprogram-bootstrap.js" as="script">
+    <link data-shortcuts="schedule" rel="prefetch" href="./pages/schedule/app.js" as="script">
+    <link data-shortcuts="sop" rel="prefetch" href="./pages/sop/index.html">
+    <link data-shortcuts="feedback" rel="prefetch" href="./pages/feedback/index.html">
+    <link data-shortcuts="feedback" rel="prefetch" href="./ui/subprograms/feedback.css" as="style">
+    <link data-shortcuts="feedback" rel="prefetch" href="./pages/feedback/app.js" as="script">
+  </template>
+  <script type="application/json" id="app-assets">
+{
+  "securityStyles": "./framework/security.css",
+  "securityInsights": "./framework/security-insights.js",
+  "securityUI": "./framework/security-ui.js",
+  "frontSafety": "./front-safety.js",
+  "documentStyles": "./document-course.css",
+  "realtimeSdk": "../vendor/supabase.min.js",
+  "adminStyles": "./ui/admin.css"
+}
+  </script>
   <link rel="stylesheet" href="./ui/save-status.css">
   <link rel="stylesheet" href="./ui/appearance.css?v=__BUILD_VERSION__">
-  <link rel="stylesheet" href="./framework/security.css?v=__BUILD_VERSION__">
-  <link rel="stylesheet" href="./document-course.css?v=__BUILD_VERSION__">
-  <link rel="stylesheet" href="./ui/admin.css?v=__BUILD_VERSION__">
-<link rel="stylesheet" href="./ui/core.css?v=__BUILD_VERSION__">
+  <link rel="stylesheet" id="academy-core-styles" href="./ui/core.css?v=__BUILD_VERSION__">
 </head>
 <body>
   <div class="app" id="app">
@@ -63,13 +72,10 @@
   </div>
   <noscript>Auto Office 需要启用 JavaScript。</noscript>
   <script defer src="../network.js?v=__BUILD_VERSION__"></script>
-  <script defer src="../vendor/supabase.min.js"></script>
   <script defer src="./network/reliable-store.js"></script>
   <script defer src="./network/store.js?v=__BUILD_VERSION__"></script>
   <script defer src="./version-guard.js?v=__BUILD_VERSION__"></script>
   <script defer src="./network/secure-auth.js?v=__BUILD_VERSION__"></script>
-  <script defer src="./framework/security-insights.js?v=__BUILD_VERSION__"></script>
-  <script defer src="./framework/security-ui.js?v=__BUILD_VERSION__"></script>
   <script defer src="./network/auth.js?v=__BUILD_VERSION__"></script>
   <script defer src="./framework/gate.js?v=__BUILD_VERSION__"></script>
   <script defer src="./content.js?v=__BUILD_VERSION__"></script>
@@ -77,7 +83,6 @@
   <script defer src="./home-layout.js?v=__BUILD_VERSION__"></script>
   <script defer src="./framework/stable-view.js?v=__BUILD_VERSION__"></script>
   <script defer src="./document-course.js?v=__BUILD_VERSION__"></script>
-  <script defer src="./front-safety.js?v=__BUILD_VERSION__"></script>
   <link rel="stylesheet" href="./video-resilience.css?v=__BUILD_VERSION__">
   <script defer src="./video-resilience.js?v=__BUILD_VERSION__"></script>
   <script defer src="./app.js?v=__BUILD_VERSION__"></script>

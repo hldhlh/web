@@ -5,16 +5,25 @@
   function intersects(box, a, b, padding = 0) {
     const left = box.x - box.width / 2 - padding, right = box.x + box.width / 2 + padding;
     const top = box.y - box.height / 2 - padding, bottom = box.y + box.height / 2 + padding;
+    const dx = b.x - a.x, dy = b.y - a.y;
     let lo = 0, hi = 1;
-    for (const [p, d, min, max] of [[a.x, b.x - a.x, left, right], [a.y, b.y - a.y, top, bottom]]) {
-      if (Math.abs(d) < 1e-8) { if (p < min || p > max) return false; }
-      else {
-        const t1 = (min - p) / d, t2 = (max - p) / d;
-        lo = Math.max(lo, Math.min(t1, t2)); hi = Math.min(hi, Math.max(t1, t2));
-        if (lo > hi) return false;
-      }
+    if (Math.abs(dx) < 1e-8) {
+      if (a.x < left || a.x > right) return false;
+    } else {
+      const near = (left - a.x) / dx, far = (right - a.x) / dx;
+      lo = Math.max(lo, Math.min(near, far));
+      hi = Math.min(hi, Math.max(near, far));
+      if (lo > hi) return false;
     }
-    return true;
+    if (Math.abs(dy) < 1e-8) return !(a.y < top || a.y > bottom);
+    const near = (top - a.y) / dy, far = (bottom - a.y) / dy;
+    return !(Math.max(lo, Math.min(near, far)) > Math.min(hi, Math.max(near, far)));
+  }
+  function leaderEnd(box) {
+    return {
+      x: clamp(box.anchor.x, box.x - box.width / 2, box.x + box.width / 2),
+      y: clamp(box.anchor.y, box.y - box.height / 2, box.y + box.height / 2)
+    };
   }
   // Ignore endpoint contact, but penalize leaders crossing other dimensions.
   function crosses(a, b, c, d) {
@@ -27,39 +36,62 @@
   }
   function layout(labels, segments, width, height, unit) {
     const placed = labels.filter(label => label.inline || label.standalone).map(label => ({ ...label, x:clamp(label.anchor.x,label.width/2,width-label.width/2), y:clamp(label.anchor.y,label.height/2,height-label.height/2) })), gap = 5 * unit;
+    const leaders = [];
     for (const label of labels.filter(label => !label.inline && !label.standalone)) {
-      let best, bestScore = Infinity;
+      let best, bestEnd, bestScore = Infinity;
       // Keep the preferred side first; expand only when nearby space is occupied.
       for (let ring = 0; ring < 12; ring++) {
         for (const [nx, ny] of label.above ? [[0,-1],[-1,0],[1,0],[0,1]] : [[0,-1],[0,1],[1,0],[-1,0]]) {
-          for (const shift of [0, -1, 1]) {
+          candidates: for (const shift of [0, -1, 1]) {
             const distance = (nx ? label.width / 2 : label.height / 2) + gap + ring * (label.height + gap);
             const box = { ...label,
               x: clamp(label.anchor.x + nx * distance + (ny ? shift * (label.width / 2 + gap) : 0), label.width / 2 + gap, width - label.width / 2 - gap),
               y: clamp(label.anchor.y + ny * distance + (nx ? shift * (label.height + gap) : 0), label.height / 2 + gap, height - label.height / 2 - gap) };
             let score = Math.hypot(box.x - label.anchor.x, box.y - label.anchor.y) / unit;
             if (label.above && ny !== -1) score += 25;
+            // Every remaining penalty is nonnegative. Keep the original tie
+            // order by skipping candidates that cannot beat the current best.
+            if (score >= bestScore) continue;
             for (const other of placed) {
               const overlapX = (box.width + other.width) / 2 + gap - Math.abs(box.x - other.x);
               const overlapY = (box.height + other.height) / 2 + gap - Math.abs(box.y - other.y);
-              if (overlapX > 0 && overlapY > 0) score += 100000 + overlapX * overlapY / (unit * unit);
-            }
-            for (const [a, b] of segments) if (intersects(box, a, b, 3 * unit)) score += 10000;
-            const leaderEnd={x:clamp(label.anchor.x,box.x-box.width/2,box.x+box.width/2),y:clamp(label.anchor.y,box.y-box.height/2,box.y+box.height/2)};
-            for(const [a,b] of segments) if(crosses(label.anchor,leaderEnd,a,b)) score+=1000;
-            for(const other of placed) {
-              if(intersects(other,label.anchor,leaderEnd,2*unit)) score+=1000;
-              if(!other.inline && !other.standalone) {
-                const end={x:clamp(other.anchor.x,other.x-other.width/2,other.x+other.width/2),y:clamp(other.anchor.y,other.y-other.height/2,other.y+other.height/2)};
-                if(crosses(label.anchor,leaderEnd,other.anchor,end))score+=1000;
+              if (overlapX > 0 && overlapY > 0) {
+                score += 100000 + overlapX * overlapY / (unit * unit);
+                if (score >= bestScore) continue candidates;
               }
             }
-            if (score < bestScore) { best = box; bestScore = score; }
+            for (const [a, b] of segments) {
+              if (intersects(box, a, b, 3 * unit)) {
+                score += 10000;
+                if (score >= bestScore) continue candidates;
+              }
+            }
+            const end = leaderEnd(box);
+            for (const [a, b] of segments) {
+              if (crosses(label.anchor, end, a, b)) {
+                score += 1000;
+                if (score >= bestScore) continue candidates;
+              }
+            }
+            for (const other of placed) {
+              if (intersects(other, label.anchor, end, 2 * unit)) {
+                score += 1000;
+                if (score >= bestScore) continue candidates;
+              }
+            }
+            for (const [anchor, previousEnd] of leaders) {
+              if (crosses(label.anchor, end, anchor, previousEnd)) {
+                score += 1000;
+                if (score >= bestScore) continue candidates;
+              }
+            }
+            if (score < bestScore) { best = box; bestEnd = end; bestScore = score; }
           }
         }
         if (bestScore < 1000) break;
       }
       placed.push(best);
+      leaders.push([label.anchor, bestEnd]);
     }
     return placed;
   }

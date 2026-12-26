@@ -7,7 +7,7 @@
   let session = null, projectChannel = null, catalogChannel = null, stopped = false;
   let timer, retryTimer, pollTimer, opening = false, connected = false, listLoading = false;
   let currentFolder = '', folders = [];
-  let catalogRequest = 0, catalogPending = false, librarySignature = '', folderSignature = '', folderRead = null;
+  let catalogRequest = 0, catalogPending = false, folderSignature = '', folderRead = null;
   const catalogCache = new Map();
   let projects = [], nextOffset = 0, listAgain = false, catalogConnected = false;
   const editor = window.DimensionEditor;
@@ -201,48 +201,87 @@
     }
     drainPreviews();
   }, { rootMargin: '120px' });
+  const projectDate = new Intl.DateTimeFormat('zh-CN', { month: 'long', day: 'numeric' });
+  const projectCards = new Map();
+
+  function createProjectCard(meta, paths) {
+    const button = document.createElement('button');
+    button.type = 'button'; button.className = 'project-card ao-card';
+    button.setAttribute('aria-label', `${meta.name}，制作：${meta.createdBy.name}，${meta.count || 0} 条标注`);
+    const preview = document.createElement('span'); preview.className = 'project-preview'; preview.append(icon('photo'));
+    preview.dataset.state = 'loading'; preview.setAttribute('aria-busy', 'true');
+    const previewState = document.createElement('span'); previewState.className = 'preview-state'; previewState.textContent = '加载中'; preview.append(previewState);
+    if (paths.length) {
+      const img = document.createElement('img'); img.alt = ''; img.hidden = true; img.decoding = 'async'; img.onerror = () => { img.hidden = true; };
+      preview.append(img); previewSources.set(preview, paths);
+    } else { preview.dataset.state = 'error'; previewState.textContent = '无可用预览'; preview.setAttribute('aria-busy', 'false'); }
+    const count = document.createElement('span'); count.className = 'project-count'; count.textContent = `${meta.count || 0} 条标注`; preview.append(count);
+    const info = document.createElement('span'); info.className = 'project-info';
+    const name = document.createElement('strong'); name.textContent = meta.name; name.title = meta.name;
+    const author = document.createElement('span'); author.className = 'project-byline';
+    const avatar = document.createElement('span'); avatar.className = 'employee-avatar'; avatar.textContent = Array.from(meta.createdBy.name)[0]; avatar.setAttribute('aria-hidden', 'true');
+    author.append(avatar, document.createTextNode(`制作：${meta.createdBy.name}`));
+    const date = document.createElement('small');
+    const mobileCount = document.createElement('span'); mobileCount.className = 'mobile-project-count'; mobileCount.textContent = `${meta.count || 0} 条标注 · `;
+    const uploadedAt = new Date(meta.createdAt);
+    date.append(mobileCount, document.createTextNode(`${Number.isNaN(uploadedAt.getTime()) ? uploadedAt.toLocaleDateString('zh-CN') : projectDate.format(uploadedAt)} 上传`));
+    info.append(name, author, date); button.append(preview, info);
+    button.addEventListener('click', () => open(meta.id).catch(reportError));
+    return { button, preview };
+  }
+
   function renderLibrary() {
     renderFolders();
     const query = $('projectSearch').value.trim().toLocaleLowerCase();
-    const filtered = query || $('onlyMine').checked;
-    const items = projects.filter(meta => (!$('onlyMine').checked || meta.createdBy.id === actor.id) &&
-      `${meta.name} ${meta.createdBy.name}`.toLocaleLowerCase().includes(query));
-    const signature = JSON.stringify([currentFolder, query, $('onlyMine').checked, items]);
-    const rebuild = signature !== librarySignature || !!document.querySelector('.project-preview[data-state="error"]');
-    librarySignature = signature;
-    if (rebuild) {
-    previewObserver.disconnect(); previewQueue.length = 0;
-    $('projectList').replaceChildren();
-    for (const meta of items) {
-      const button = document.createElement('button');
-      button.type = 'button'; button.className = 'project-card ao-card';
-      button.setAttribute('aria-label', `${meta.name}，制作：${meta.createdBy.name}，${meta.count || 0} 条标注`);
-      const preview = document.createElement('span'); preview.className = 'project-preview'; preview.append(icon('photo'));
-      preview.dataset.state = 'loading'; preview.setAttribute('aria-busy', 'true');
-      const previewState = document.createElement('span'); previewState.className = 'preview-state'; previewState.textContent = '加载中'; preview.append(previewState);
-      const paths = imagePaths(meta);
-      if (paths.length) {
-        const img = document.createElement('img'); img.alt = ''; img.hidden = true; img.decoding = 'async'; img.onerror = () => { img.hidden = true; };
-        preview.append(img); previewSources.set(preview, paths); previewObserver.observe(preview);
-      } else { preview.dataset.state = 'error'; previewState.textContent = '无可用预览'; preview.setAttribute('aria-busy', 'false'); }
-      const count = document.createElement('span'); count.className = 'project-count'; count.textContent = `${meta.count || 0} 条标注`; preview.append(count);
-      const info = document.createElement('span'); info.className = 'project-info';
-      const name = document.createElement('strong'); name.textContent = meta.name; name.title = meta.name;
-      const author = document.createElement('span'); author.className = 'project-byline';
-      const avatar = document.createElement('span'); avatar.className = 'employee-avatar'; avatar.textContent = Array.from(meta.createdBy.name)[0]; avatar.setAttribute('aria-hidden', 'true');
-      author.append(avatar, document.createTextNode(`制作：${meta.createdBy.name}`));
-      const date = document.createElement('small');
-      const mobileCount = document.createElement('span'); mobileCount.className = 'mobile-project-count'; mobileCount.textContent = `${meta.count || 0} 条标注 · `;
-      date.append(mobileCount, document.createTextNode(`${new Date(meta.createdAt).toLocaleDateString('zh-CN', { month: 'long', day: 'numeric' })} 上传`));
-      info.append(name, author, date); button.append(preview, info);
-      button.addEventListener('click', () => open(meta.id).catch(reportError));
-      $('projectList').append(button);
+    const onlyMine = $('onlyMine').checked;
+    const filtered = query || onlyMine;
+    const items = projects.filter(meta => (!onlyMine || meta.createdBy.id === actor.id) &&
+      (!query || `${meta.name} ${meta.createdBy.name}`.toLocaleLowerCase().includes(query)));
+
+    const list = $('projectList');
+    const visible = new Set(items.map(meta => meta.id));
+    for (const [id, card] of projectCards) {
+      if (visible.has(id)) continue;
+      previewObserver.unobserve(card.preview);
+      card.button.remove();
+      projectCards.delete(id);
     }
+
+    let next = list.firstElementChild;
+    for (const meta of items) {
+      const signature = JSON.stringify([meta.name, meta.createdBy.name, meta.count || 0,
+        meta.createdAt, meta.thumbnailPath, meta.imagePath]);
+      let card = projectCards.get(meta.id);
+      if (card?.signature !== signature) {
+        const previous = card;
+        card = { ...createProjectCard(meta, imagePaths(meta)), signature };
+        projectCards.set(meta.id, card);
+        if (previous) {
+          previewObserver.unobserve(previous.preview);
+          if (next === previous.button) next = next.nextElementSibling;
+          previous.button.remove();
+        }
+      }
+      const detached = !card.button.parentNode;
+      if (card.button !== next) list.insertBefore(card.button, next);
+      next = card.button.nextElementSibling;
+
+      // Use the same visibility-driven retry for a failed fetch, but leave
+      // missing previews and all unrelated cards alone.
+      const { preview } = card;
+      if (!previewSources.has(preview)) continue;
+      if (preview.dataset.state === 'error') {
+        preview.dataset.state = 'loading';
+        preview.removeAttribute('title');
+        preview.setAttribute('aria-busy', 'true');
+        preview.querySelector('.preview-state').textContent = '加载中';
+        previewObserver.observe(preview);
+      } else if (detached) previewObserver.observe(preview);
     }
     const folderCount = folders.filter(f => (f.parentId || '') === currentFolder).length;
     $('libraryMessage').textContent = [folderCount ? `${folderCount} 个文件夹` : '', items.length ? `${items.length} 张图片` : filtered ? '没有匹配的图片' : ''].filter(Boolean).join(' · ');
     $('libraryMessage').hidden = !$('libraryMessage').textContent;
-    $('libraryEmpty').hidden = catalogPending || items.length > 0 || folders.some(f => (f.parentId || '') === currentFolder);
+    $('libraryEmpty').hidden = catalogPending || items.length > 0 || folderCount > 0;
     $('emptyTitle').textContent = filtered ? '没有找到相关项目' : '从一张图片开始';
     $('emptyDescription').textContent = filtered ? '试试其他关键词，或取消「我创建的」筛选。' : '上传需要标注的图片，和同事一起记录尺寸。';
     $('emptyCreate').hidden = Boolean(filtered);

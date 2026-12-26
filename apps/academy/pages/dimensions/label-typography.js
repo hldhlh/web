@@ -71,16 +71,38 @@
     }
     return nodes;
   }
+  const svgAttributes = new WeakMap();
   function paintSVG(layer, nodes, width, height) {
-    const fragment = document.createDocumentFragment();
+    const viewBox = `0 0 ${width} ${height}`;
+    if (layer.getAttribute('viewBox') !== viewBox) layer.setAttribute('viewBox', viewBox);
+    let current = layer.firstElementChild, additions;
     for (const { tag, attrs, text } of nodes) {
-      const node = document.createElementNS('http://www.w3.org/2000/svg', tag);
-      for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, value);
-      if (text !== undefined) node.textContent = text;
-      fragment.append(node);
+      const next = current?.nextElementSibling;
+      const node = current?.localName === tag ? current : document.createElementNS('http://www.w3.org/2000/svg', tag);
+      const previous = svgAttributes.get(node);
+      if (previous) {
+        for (const key in previous) if (!(key in attrs)) node.removeAttribute(key);
+      }
+      for (const key in attrs) {
+        if (previous?.[key] !== attrs[key]) node.setAttribute(key, attrs[key]);
+      }
+      if (text !== undefined && node.textContent !== text) node.textContent = text;
+      svgAttributes.set(node, attrs);
+      if (node !== current) {
+        if (current) current.replaceWith(node);
+        else {
+          additions ||= document.createDocumentFragment();
+          additions.append(node);
+        }
+      }
+      current = next;
     }
-    layer.setAttribute('viewBox', `0 0 ${width} ${height}`);
-    layer.replaceChildren(fragment);
+    while (current) {
+      const next = current.nextElementSibling;
+      current.remove();
+      current = next;
+    }
+    if (additions) layer.append(additions);
   }
   function paintCanvas(ctx, nodes, unit) {
     ctx.save(); ctx.font = font(unit); ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic';

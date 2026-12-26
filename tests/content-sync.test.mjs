@@ -42,3 +42,24 @@ test('active lessons, exams and subprograms update notifications without rebuild
     assert.deepEqual(f.counts(), {renders:0,notifications:1});
   }
 });
+
+test('course and exam lookups follow content replacements and appended presets', () => {
+  const f = fixture();
+  const first = {id: 'lesson', title: 'First'};
+  f.DATA.lessons.push(first, {id: 'lesson', title: 'Duplicate'});
+  const code = source.slice(source.indexOf('  function itemById('), source.indexOf('  function lessonsIn('));
+  const {lessonById, examById} = new Function('DATA',
+    'const catalogIndexes = new WeakMap();' + code + 'return {lessonById, examById};')(f.DATA);
+  assert.equal(lessonById('lesson'), first);
+  assert.equal(examById('exam'), undefined);
+  const presetExam = {id: 'exam', pass: 80};
+  f.DATA.exams.push(presetExam);
+  assert.equal(examById('exam'), presetExam);
+  const changed = f.payload();
+  changed.rev = 11;
+  changed.data.lessons = [{id: 'lesson', title: 'Replaced'}];
+  changed.data.exams = [];
+  assert.equal(f.sync.apply(changed), true);
+  assert.equal(lessonById('lesson').title, 'Replaced');
+  assert.equal(examById('exam'), undefined);
+});

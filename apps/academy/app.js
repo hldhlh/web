@@ -1,5 +1,6 @@
 (() => {
   const DATA = window.ACADEMY_CONTENT;
+  const catalogIndexes = new WeakMap();
   const Auth = window.AcademyAuth;
   const Gate = window.AcademyGate;
 
@@ -29,6 +30,42 @@
   let contentRevision = 0;
 
   const view = () => document.getElementById("view");
+  const assets = JSON.parse(document.getElementById("app-assets")?.textContent || "{}");
+  const assetLoads = new Map();
+
+  function loadAsset(name) {
+    if (assetLoads.has(name)) return assetLoads.get(name);
+    const url = assets[name];
+    const stylesheet = new URL(url, location.href).pathname.endsWith(".css");
+    const node = document.createElement(stylesheet ? "link" : "script");
+    if (stylesheet) {
+      node.rel = "stylesheet";
+      node.href = url;
+    } else {
+      node.src = url;
+    }
+    const loaded = new Promise((resolve, reject) => {
+      node.onload = resolve;
+      node.onerror = () => {
+        node.remove();
+        assetLoads.delete(name);
+        reject(new Error("组件加载失败，请重试。"));
+      };
+    });
+    assetLoads.set(name, loaded);
+    if (name === "adminStyles") document.getElementById("academy-core-styles").before(node);
+    else document.head.append(node);
+    return loaded;
+  }
+
+  function loadSecurity() {
+    return Promise.all([
+      loadAsset("securityStyles"),
+      loadAsset("securityInsights"),
+      loadAsset("securityUI")
+    ]);
+  }
+
 
   // Fixed controls follow the visible viewport when browser zoom or UI shifts it.
   function syncVisibleViewport() {
@@ -169,18 +206,51 @@
   }
 
   function expandTaskItems(items, lessons = DATA.lessons, exams = DATA.exams) {
-    const result = [], seen = new Set();
-    for (const item of items || []) {
-      const entries = item.kind === "lesson-group" ? lessons.filter(lesson => lesson.groupIds?.includes(item.id)).map(lesson => ({ kind: "lesson", id: lesson.id }))
-        : item.kind === "exam-group" ? exams.filter(exam => exam.track === item.id).map(exam => ({ kind: "exam", id: exam.id })) : [item];
-      for (const entry of entries) { const key = taskBoardEntryKey(entry.kind, entry.id); if (!seen.has(key)) { seen.add(key); result.push(entry); } }
-    }
-    return result;
+    return createTaskExpander(lessons, exams)(items);
   }
 
-  function taskItemProgress(items, completed) {
+  function createTaskExpander(lessons = DATA.lessons, exams = DATA.exams) {
+    let lessonGroups, examGroups;
+    const add = (groups, id, entry) => {
+      if (!groups.has(id)) groups.set(id, []);
+      groups.get(id).push(entry);
+    };
+    return items => {
+      const result = [], seen = new Set();
+      for (const item of items || []) {
+        let entries;
+        if (item.kind === "lesson-group") {
+          if (!lessonGroups) {
+            lessonGroups = new Map();
+            for (const lesson of lessons) {
+              const entry = { kind: "lesson", id: lesson.id };
+              for (const id of lesson.groupIds || []) add(lessonGroups, id, entry);
+            }
+          }
+          entries = lessonGroups.get(item.id) || [];
+        } else if (item.kind === "exam-group") {
+          if (!examGroups) {
+            examGroups = new Map();
+            for (const exam of exams) add(examGroups, exam.track, { kind: "exam", id: exam.id });
+          }
+          entries = examGroups.get(item.id) || [];
+        } else {
+          entries = [item];
+        }
+        for (const entry of entries) {
+          const key = taskBoardEntryKey(entry.kind, entry.id);
+          if (seen.has(key)) continue;
+          seen.add(key);
+          result.push(entry);
+        }
+      }
+      return result;
+    };
+  }
+
+  function taskItemProgress(items, completed, expand = expandTaskItems) {
     const done = (items || []).filter(item => {
-      const entries = expandTaskItems([item]).filter(entry => entry.kind === "exam" ? examById(entry.id) : lessonById(entry.id));
+      const entries = expand([item]).filter(entry => entry.kind === "exam" ? examById(entry.id) : lessonById(entry.id));
       return entries.length > 0 && entries.every(completed);
     }).length;
     return { done, total: (items || []).length };
@@ -1322,12 +1392,25 @@
     save();
   }
 
+  // Content snapshots replace their arrays. The safety-course preset can
+  // append to them in place, so length changes also invalidate the index.
+  function itemById(items, id) {
+    let cached = catalogIndexes.get(items);
+    if (!cached || cached.length !== items.length) {
+      const byId = new Map();
+      for (const item of items) if (!byId.has(item.id)) byId.set(item.id, item);
+      cached = { byId, length: items.length };
+      catalogIndexes.set(items, cached);
+    }
+    return cached.byId.get(id);
+  }
+
   function lessonById(id) {
-    return DATA.lessons.find((item) => item.id === id);
+    return itemById(DATA.lessons, id);
   }
 
   function examById(id) {
-    return DATA.exams.find((item) => item.id === id);
+    return itemById(DATA.exams, id);
   }
 
   function lessonsIn(track) {
@@ -1375,12 +1458,11 @@
   }
 
   function nextLesson() {
-    const available = DATA.lessons.filter((item) => Gate.canLesson(item) && !isDone(item.id));
     if (state.progress.last?.type === "lesson") {
       const current = lessonById(state.progress.last.id);
       if (current && Gate.canLesson(current) && !isDone(current.id)) return current;
     }
-    return available[0] || null;
+    return DATA.lessons.find(item => Gate.canLesson(item) && !isDone(item.id)) || null;
   }
 
   function isUrgentTrack(trackId) {
@@ -1413,50 +1495,60 @@
     return markMessageRead(contentMessageKey(kind, item?.id, item?.publishedAt || item?.createdAt));
   }
 
+  function forEachNotification(visit) {
+    for (const lesson of DATA.lessons) {
+      if (Gate.canLesson(lesson) && lesson.notify !== false && lesson.publishedAt > 0) {
+        visit("lesson", lesson, contentMessageKey("lesson", lesson.id, lesson.publishedAt));
+      }
+    }
+    for (const exam of DATA.exams) {
+      if (Gate.canExam(exam) && exam.notify !== false && exam.publishedAt > 0) {
+        visit("exam", exam, contentMessageKey("exam", exam.id, exam.publishedAt));
+      }
+    }
+    for (const notice of DATA.notices || []) {
+      if (notice.notify !== false && noticeVisibleTo(notice)) {
+        visit("notice", notice, contentMessageKey("notice", notice.id, notice.createdAt));
+      }
+    }
+  }
+
+  function unreadNotificationCount() {
+    const readMessages = state.progress.readMessages;
+    let count = 0;
+    forEachNotification((_kind, _item, key) => { if (key && !readMessages[key]) count++; });
+    return count;
+  }
+
   function inbox() {
     const pendingLessons = DATA.lessons.filter((item) => Gate.canLesson(item) && !isDone(item.id));
     const urgentLessons = pendingLessons.filter((item) => isUrgentTrack(item.track));
     const pendingExams = DATA.exams.filter((exam) => Gate.canExam(exam) && !examPassed(exam));
     const notices = [];
-
-    DATA.lessons.filter((lesson) => Gate.canLesson(lesson) && lesson.notify !== false && lesson.publishedAt > 0).forEach((lesson) => {
-      notices.push({
-        key: contentMessageKey("lesson", lesson.id, lesson.publishedAt),
-        tone: "info",
-        kicker: "新课程",
-        title: lesson.title,
-        detail: `${lesson.summary} · ${minutesLabel(lesson.minutes)}`,
-        act: "open-lesson",
-        id: lesson.id,
-        createdAt: lesson.publishedAt
-      });
+    forEachNotification((kind, item, key) => {
+      if (kind === "lesson") {
+        notices.push({
+          key, tone: "info", kicker: "新课程", title: item.title,
+          detail: `${item.summary} · ${minutesLabel(item.minutes)}`,
+          act: "open-lesson", id: item.id, createdAt: item.publishedAt
+        });
+      } else if (kind === "exam") {
+        notices.push({
+          key, tone: "info", kicker: "新考试", title: item.title,
+          detail: `${item.summary} · ${item.questions.length} 题`,
+          act: "go", hash: `#/exam/${item.id}`, createdAt: item.publishedAt
+        });
+      } else {
+        notices.push({
+          key, tone: item.tone === "urgent" ? "urgent" : "info",
+          kicker: coerceString(item.kicker, "运营通知"),
+          title: coerceString(item.title, "新通知"),
+          detail: coerceString(item.detail, "请尽快查看"),
+          act: "go", id: item.id, createdAt: coerceNumber(item.createdAt, Date.now()),
+          hash: `#/notice/${item.id}`
+        });
+      }
     });
-
-    DATA.exams.filter((exam) => Gate.canExam(exam) && exam.notify !== false && exam.publishedAt > 0).forEach((exam) => {
-      notices.push({
-        key: contentMessageKey("exam", exam.id, exam.publishedAt),
-        tone: "info",
-        kicker: "新考试",
-        title: exam.title,
-        detail: `${exam.summary} · ${exam.questions.length} 题`,
-        act: "go",
-        hash: `#/exam/${exam.id}`,
-        createdAt: exam.publishedAt
-      });
-    });
-
-    const posted = (DATA.notices || []).filter((notice) => notice.notify !== false && noticeVisibleTo(notice)).map((notice) => ({
-      key: contentMessageKey("notice", notice.id, notice.createdAt),
-      tone: notice.tone === "urgent" ? "urgent" : "info",
-      kicker: coerceString(notice.kicker, "运营通知"),
-      title: coerceString(notice.title, "新通知"),
-      detail: coerceString(notice.detail, "请尽快查看"),
-      act: "go",
-      id: notice.id,
-      createdAt: coerceNumber(notice.createdAt, Date.now()),
-      hash: `#/notice/${notice.id}`
-    }));
-    notices.push(...posted);
     notices.sort((a, b) => b.createdAt - a.createdAt);
     const unreadNotices = notices.filter(messageUnread);
     return { pendingLessons, urgentLessons, pendingExams, notices, unreadNotices };
@@ -1749,10 +1841,10 @@
 
   }
 
-  function renderHomeTaskItems(items, stageId, openGroups) {
+  function renderHomeTaskItems(items, stageId, openGroups, expand = expandTaskItems) {
     const seen = new Set();
     return items.map(entry => {
-      const expanded = expandTaskItems([entry]).map(item => ({ kind: item.kind, data: item.kind === "exam" ? examById(item.id) : lessonById(item.id) })).filter(task => task.data);
+      const expanded = expand([entry]).map(item => ({ kind: item.kind, data: item.kind === "exam" ? examById(item.id) : lessonById(item.id) })).filter(task => task.data);
       const rows = expanded.filter(task => { const key = taskBoardEntryKey(task.kind, task.data.id); if (seen.has(key)) return false; seen.add(key); return true; });
       if (!["lesson-group", "exam-group"].includes(entry.kind)) return rows.map(renderHomeTaskRow).join("");
       const name = taskBoardEntry(entry.kind, entry.id)?.title || "分组已移除";
@@ -1786,12 +1878,13 @@
       .sort((a, b) => Number(isUrgentTrack(b.track)) - Number(isUrgentTrack(a.track)));
     const importantMessages = box.unreadNotices.slice(0, 5);
     const taskBoard = normalizeTaskBoard(DATA.taskBoard, DATA.lessons, DATA.exams);
+    const expand = createTaskExpander();
     const stages = taskBoard.stages.filter(stage => noticeVisibleTo(stage)).map((stage) => {
-      const tasks = expandTaskItems(stage.items).map((item) => ({
+      const tasks = expand(stage.items).map((item) => ({
         kind: item.kind,
         data: item.kind === "exam" ? examById(item.id) : lessonById(item.id)
       })).filter((item) => item.data);
-      const progress = taskItemProgress(stage.items, entry => entry.kind === "lesson" ? isDone(entry.id) : bestScore(entry.id) >= examById(entry.id).pass);
+      const progress = taskItemProgress(stage.items, entry => entry.kind === "lesson" ? isDone(entry.id) : bestScore(entry.id) >= examById(entry.id).pass, expand);
       const done = progress.done;
       const available = tasks.some((task) => task.kind === "lesson" ? Gate.canLesson(task.data) : Gate.canExam(task.data));
       return {
@@ -1868,7 +1961,7 @@
               </div>
               <div class="stage-progress" style="--progress-segments:${Math.max(1, stage.total)}" role="progressbar" aria-label="阶段进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${stage.percent}"><i style="width:${stage.percent}%"></i></div>
               <div class="task-list">
-                ${renderHomeTaskItems(stage.items, stage.id, openTaskGroups)}
+                ${renderHomeTaskItems(stage.items, stage.id, openTaskGroups, expand)}
               </div>
             </section>`).join("")}
         </div>
@@ -1974,8 +2067,7 @@
       }
       return false;
     },
-    fieldScore(text, query, weight) {
-      const normalized = this.normalize(text);
+    fieldScore({ text, normalized }, query, weight) {
       if (!normalized) return 0;
       if (normalized === query) return 180 * weight;
       if (normalized.startsWith(query)) return 150 * weight;
@@ -1991,17 +2083,19 @@
       if (this.sequence(phonetic.full, query)) return 45 * weight;
       return 0;
     },
-    rank(lesson, keyword) {
-      const query = this.normalize(keyword);
-      if (!query) return 1;
+    fields(lesson) {
       const blockText = Array.isArray(lesson.blocks)
         ? lesson.blocks.map((block) => [block.text, block.title, ...(block.items || [])].filter(Boolean).join(" ")).join(" ")
         : "";
+      return [lesson.title, lesson.summary, lesson.track, blockText].map(text => ({ text, normalized: this.normalize(text) }));
+    },
+    rank(fields, query) {
+      if (!query) return 1;
       return Math.max(
-        this.fieldScore(lesson.title, query, 4),
-        this.fieldScore(lesson.summary, query, 2),
-        this.fieldScore(lesson.track, query, 1.4),
-        this.fieldScore(blockText, query, 1)
+        this.fieldScore(fields[0], query, 4),
+        this.fieldScore(fields[1], query, 2),
+        this.fieldScore(fields[2], query, 1.4),
+        this.fieldScore(fields[3], query, 1)
       );
     }
   };
@@ -2032,8 +2126,20 @@
 
   function renderGroupedCourses(items, renderer, scope, forceOpen = false) {
     if (!items.length) return renderer(items);
-    const groups = (DATA.courseGroups || []).map(group => ({ ...group, items: items.filter(item => item.groupIds?.includes(group.id)) })).filter(group => group.items.length);
-    const ungrouped = items.filter(item => !(item.groupIds || []).some(id => DATA.courseGroups.some(group => group.id === id)));
+    const configuredGroups = DATA.courseGroups || [];
+    const members = new Map(configuredGroups.map(group => [group.id, []]));
+    const ungrouped = [];
+    for (const item of items) {
+      let grouped = false;
+      for (const id of new Set(item.groupIds || [])) {
+        const group = members.get(id);
+        if (!group) continue;
+        group.push(item);
+        grouped = true;
+      }
+      if (!grouped) ungrouped.push(item);
+    }
+    const groups = configuredGroups.map(group => ({ ...group, items: members.get(group.id) })).filter(group => group.items.length);
     if (ungrouped.length) groups.push({ id: "ungrouped", name: "未分组", items: ungrouped });
     return groups.map(group => {
       const key = `${scope}:${group.id}`;
@@ -2052,6 +2158,7 @@
     if (groupId !== "all" && !DATA.courseGroups.some((group) => group.id === groupId)) groupId = "all";
     const chips = [["all", "全部"], ["article", "图文"], ["video", "视频"]];
     const items = DATA.lessons.filter((item) => (type === "all" || item.type === type) && (groupId === "all" || item.groupIds?.includes(groupId)));
+    let renderedCourses = renderGroupedCourses(items, renderCourseCards, "learn", groupId !== "all");
     view().innerHTML = `
       <div class="course-search" role="search">
         <span class="course-search-icon" aria-hidden="true"></span>
@@ -2067,21 +2174,32 @@
         ${DATA.courseGroups.map((group) => `<button class="chip ${groupId === group.id ? "on" : ""}" data-act="go" data-hash="#/learn?type=${type}&group=${encodeURIComponent(group.id)}">${escapeHtml(group.name)}</button>`).join("")}
       </div>
       ${!Auth.canFull(Auth.session) ? `<p class="muted" style="margin-bottom:12px">当前是基本权限。视频和进阶课需要店长授权。</p>` : ""}
-      <div id="course-search-results">${renderGroupedCourses(items, renderCourseCards, "learn", groupId !== "all")}</div>
+      <div id="course-search-results">${renderedCourses}</div>
     `;
     const input = document.getElementById("course-search-input");
     const clear = document.getElementById("course-search-clear");
     const results = document.getElementById("course-search-results");
     const count = document.getElementById("course-search-count");
+    let searchFields;
     const updateResults = () => {
       const keyword = input.value.trim();
-      const matches = keyword
-        ? items.map((lesson, index) => ({ lesson, index, score: CourseSearch.rank(lesson, keyword) }))
+      const query = CourseSearch.normalize(keyword);
+      if (query && !searchFields) searchFields = items.map(lesson => CourseSearch.fields(lesson));
+      const matches = query
+        ? items.map((lesson, index) => ({ lesson, index, score: CourseSearch.rank(searchFields[index], query) }))
           .filter((item) => item.score > 0)
           .sort((a, b) => b.score - a.score || a.index - b.index)
           .map((item) => item.lesson)
         : items;
-      results.innerHTML = renderGroupedCourses(matches, renderCourseCards, "learn", Boolean(keyword) || groupId !== "all");
+      // A duplicate input/search event can return the same cards. Compare the
+      // live disclosures as well, since the learner may have toggled a group.
+      const next = renderGroupedCourses(matches, renderCourseCards, "learn", Boolean(keyword) || groupId !== "all");
+      const unchanged = next === renderedCourses && [...results.querySelectorAll("[data-course-list-group]")].every(group =>
+        group.open === Boolean(keyword || groupId !== "all" || courseGroupExpansion.get(group.dataset.courseListGroup)));
+      if (!unchanged) {
+        results.innerHTML = next;
+        renderedCourses = next;
+      }
       count.textContent = keyword ? `找到 ${matches.length} 门课程` : `共 ${items.length} 门课程`;
       clear.hidden = !keyword;
     };
@@ -2776,7 +2894,15 @@
   }
 
   function taskBoardEntry(kind, id) {
-    return taskBoardEntries().find((item) => item.kind === kind && item.id === id) || null;
+    if (kind === "exam-group") {
+      if (!id || !DATA.exams.some(exam => exam.track === id)) return null;
+      return { kind, id, title: DATA.tracks.find(track => track.id === id)?.title || id };
+    }
+    const item = kind === "lesson" ? lessonById(id)
+      : kind === "exam" ? examById(id)
+      : kind === "lesson-group" ? DATA.courseGroups?.find(group => group.id === id) : null;
+    if (!item) return null;
+    return { kind, id, title: kind === "lesson-group" ? item.name : item.title };
   }
 
   function renderTaskBoardItemEditor(item) {
@@ -2916,7 +3042,12 @@
   }
 
   async function createFrontSafetyCourse(btn) {
-    if (!Auth.isManager(Auth.session) || !window.AcademyFrontSafety) return;
+    if (!Auth.isManager(Auth.session)) return;
+    btn.disabled = true;
+    try { await loadAsset("frontSafety"); }
+    catch (error) { alert(error.message); return; }
+    finally { btn.disabled = false; }
+    if (!btn.isConnected || !Auth.isManager(Auth.session)) return;
     const preset = structuredClone(window.AcademyFrontSafety);
     const existing = lessonById(preset.lesson.id);
     if (existing) return go(`#/ops?section=lessons&mode=edit&id=${existing.id}`);
@@ -3048,14 +3179,27 @@
     `;
   }
 
-  function renderOpsCourseCards(items) {
+  function courseTaskTitles() {
+    const titlesByCourse = new Map();
+    const expand = createTaskExpander();
+    for (const stage of normalizeTaskBoard(DATA.taskBoard).stages) {
+      for (const entry of expand(stage.items)) {
+        if (entry.kind !== "lesson") continue;
+        if (!titlesByCourse.has(entry.id)) titlesByCourse.set(entry.id, []);
+        titlesByCourse.get(entry.id).push(stage.title);
+      }
+    }
+    return titlesByCourse;
+  }
+
+  function renderOpsCourseCards(items, taskTitles) {
     if (!items.length) return `<p class="empty ops-empty">暂无课程。使用右上角“新建课程”开始创建。</p>`;
     return items.map(lesson => `
           <article class="card ops-item-card">
             <div class="ops-item-main">
               <div class="ops-item-eyebrow"><span class="ops-tag">${TYPE_LABEL[lesson.type] || lesson.type}</span><span>${minutesLabel(lesson.minutes)}</span></div>
               <h3>${escapeHtml(lesson.title)}</h3>
-              <div class="ops-meta-list"><span>绑定任务：${escapeHtml(normalizeTaskBoard(DATA.taskBoard).stages.filter(stage => expandTaskItems(stage.items).some(item => item.kind === "lesson" && item.id === lesson.id)).map(stage => stage.title).join("、") || "未绑定")}</span></div>
+              <div class="ops-meta-list"><span>绑定任务：${escapeHtml(taskTitles.get(lesson.id)?.join("、") || "未绑定")}</span></div>
               <p>${escapeHtml(lesson.summary)}</p>
               <div class="ops-meta-list"><span>${escapeHtml(lessonGroupNames(lesson).join("、") || "未分组")}</span><span>${escapeHtml(lessonCompletionLabel(lesson))}</span><span>${lesson.notify !== false ? "发布后提醒" : "静默发布"}</span></div>
             </div>
@@ -3068,11 +3212,12 @@
   }
 
   function renderOpsLessonList() {
+    const taskTitles = courseTaskTitles();
     return `
       <section class="ops-list" aria-label="课程列表">
         <header class="ops-list-head"><div><h3>全部课程</h3><span>共 ${DATA.lessons.length} 门课程</span></div></header>
-        ${window.AcademyFrontSafety ? `<section class="card front-safety-starter"><div><strong>前厅安全入门</strong><p>火锅前厅安全手册与20题考试，全部答对通过。</p></div><button type="button" class="primary ao-primary" data-act="ops-front-safety">${lessonById(window.AcademyFrontSafety.lesson.id) ? "查看课程" : "创建课程与考试"}</button></section>` : ""}
-        ${renderGroupedCourses(DATA.lessons, renderOpsCourseCards, "ops")}
+        <section class="card front-safety-starter"><div><strong>前厅安全入门</strong><p>火锅前厅安全手册与20题考试，全部答对通过。</p></div><button type="button" class="primary ao-primary" data-act="ops-front-safety">${lessonById("front-safety-onboarding") ? "查看课程" : "创建课程与考试"}</button></section>
+        ${renderGroupedCourses(DATA.lessons, items => renderOpsCourseCards(items, taskTitles), "ops")}
       </section>
     `;
   }
@@ -3185,14 +3330,48 @@
     dialog.showModal();
   }
 
-  function staffTaskProgress(user, progress) {
-    return normalizeTaskBoard(DATA.taskBoard).stages.filter(task => noticeVisibleTo(task, user)).map(task => {
-      const status = taskItemProgress(task.items, entry => {
-        if (entry.kind === "lesson") return lessonCompletedForProgress(lessonById(entry.id), progress);
-        const exam = examById(entry.id);
-        return (progress.examHistory?.[entry.id] || []).some(attempt => (Number(attempt?.score ?? attempt) || 0) >= exam.pass);
-      });
-      return { id: task.id, title: task.title, done: status.done, total: status.total, complete: status.total > 0 && status.done === status.total };
+  function prepareStaffTasks() {
+    const entries = new Map(), groups = new Map();
+    const expand = createTaskExpander();
+    return normalizeTaskBoard(DATA.taskBoard).stages.map(task => ({
+      task,
+      groups: task.items.map(item => {
+        const key = taskBoardEntryKey(item.kind, item.id);
+        if (!groups.has(key)) {
+          const group = [];
+          for (const entry of expand([item])) {
+            const entryKey = taskBoardEntryKey(entry.kind, entry.id);
+            if (!entries.has(entryKey)) {
+              const exam = entry.kind === "exam";
+              const content = exam ? examById(entry.id) : lessonById(entry.id);
+              entries.set(entryKey, content && { exam, content });
+            }
+            const resolved = entries.get(entryKey);
+            if (resolved) group.push(resolved);
+          }
+          groups.set(key, group);
+        }
+        return groups.get(key);
+      })
+    }));
+  }
+
+  function staffTaskProgress(user, progress, tasks) {
+    const completed = new Map();
+    const isComplete = entry => {
+      if (!completed.has(entry)) {
+        const { exam, content } = entry;
+        const done = exam
+          ? (progress.examHistory?.[content.id] || []).some(attempt => (Number(attempt?.score ?? attempt) || 0) >= content.pass)
+          : lessonCompletedForProgress(content, progress);
+        completed.set(entry, done);
+      }
+      return completed.get(entry);
+    };
+    return tasks.filter(({ task }) => noticeVisibleTo(task, user)).map(({ task, groups }) => {
+      const done = groups.filter(group => group.length && group.every(isComplete)).length;
+      const total = groups.length;
+      return { id: task.id, title: task.title, done, total, complete: total > 0 && done === total };
     });
   }
 
@@ -3204,22 +3383,24 @@
   function renderOpsStaff() {
     const people = Auth.list().sort((a, b) => Number(a.access !== "basic") - Number(b.access !== "basic") || a.name.localeCompare(b.name, "zh"));
     const pending = people.filter((user) => user.access === "basic" && user.role !== "manager").length;
+    const tasksByStage = prepareStaffTasks();
+    const total = DATA.lessons.length + DATA.exams.length;
     const memberData = people.map((user) => {
       const cached = user.id === Auth.session.id
         ? { progress: state.progress, lastSeenAt: Number(state.progress.lastSeenAt) || Date.now(), available: true }
         : StaffProgress.rows.get(user.id);
       if (!cached) return { user, loading: true };
       const progress = cached.progress;
-      const lessonDone = DATA.lessons.filter((lesson) => lessonCompletedForProgress(lesson, progress));
+      const pendingLessons = DATA.lessons.filter(lesson => !lessonCompletedForProgress(lesson, progress));
+      const lessonDone = DATA.lessons.length - pendingLessons.length;
       const examDone = DATA.exams.filter((exam) => {
         const attempts = Array.isArray(progress.examHistory?.[exam.id]) ? progress.examHistory[exam.id] : [];
         const best = attempts.reduce((score, attempt) => Math.max(score, Number(attempt?.score ?? attempt) || 0), 0);
         return best >= exam.pass;
       });
-      const total = DATA.lessons.length + DATA.exams.length;
-      const percent = total ? Math.round(((lessonDone.length + examDone.length) / total) * 100) : 0;
+      const percent = total ? Math.round(((lessonDone + examDone.length) / total) * 100) : 0;
       const lastSeenAt = Number(progress.lastSeenAt) || cached.lastSeenAt || 0;
-      return { user, progress, lessonDone, examDone, percent, lastSeenAt, available: cached.available };
+      return { user, progress, lessonDone, pendingLessons, examDone, percent, lastSeenAt, available: cached.available };
     });
     const completeValues = memberData.filter((item) => !item.loading).map((item) => item.percent);
     const average = completeValues.length ? Math.round(completeValues.reduce((sum, value) => sum + value, 0) / completeValues.length) : 0;
@@ -3231,9 +3412,12 @@
       const minutes = Math.floor((value % 3600) / 60);
       return hours ? `${hours} 小时${minutes ? ` ${minutes} 分钟` : ""}` : `${minutes} 分钟`;
     };
-    const formatSeen = (value) => value
-      ? new Date(value).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false })
-      : "尚未产生记录";
+    const seenDate = new Intl.DateTimeFormat("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false });
+    const formatSeen = (value) => {
+      if (!value) return "尚未产生记录";
+      const date = new Date(value);
+      return Number.isNaN(date.getTime()) ? date.toLocaleString("zh-CN") : seenDate.format(date);
+    };
     return `
       <div class="staff-toolbar">
         <label>岗位<select data-staff-filter="department" aria-label="按岗位筛选员工"><option value="">全部岗位</option>${staffRoles().map(role => `<option value="${escapeHtml(role.id)}">${escapeHtml(role.name)}</option>`).join("")}<option value="unset">未设置</option></select></label>
@@ -3260,10 +3444,10 @@
               <div class="staff-loading-line"></div>
               <details class="staff-detail"><summary>查看明细</summary><div class="staff-detail-body"><div class="tools staff-actions">${renderStaffGroupEditor(user)}</div></div></details>
             </article>`;
-          const tasks = staffTaskProgress(user, item.progress);
+          const tasks = staffTaskProgress(user, item.progress, tasksByStage);
           const completedTasks = tasks.filter(task => task.complete).length;
           const isOnline = item.lastSeenAt && Date.now() - item.lastSeenAt < 90000;
-          const pendingLessons = DATA.lessons.filter((lesson) => !lessonCompletedForProgress(lesson, item.progress));
+          const { pendingLessons } = item;
           const passedExamIds = new Set(item.examDone.map((exam) => exam.id));
           const pendingExams = DATA.exams.filter((exam) => !passedExamIds.has(exam.id));
           return `
@@ -3279,7 +3463,7 @@
               <div class="staff-progress-track"><i style="width:${item.percent}%"></i></div>
               <div class="staff-metrics staff-metrics-with-tasks">
                 <div><b>${item.available === false ? "—" : tasks.length ? `${completedTasks}<small> / ${tasks.length}</small>` : "—"}</b><span>${item.available === false ? "任务记录暂不可用" : tasks.length ? "已完成任务" : "暂无分配任务"}</span></div>
-                <div><b>${item.lessonDone.length}<small> / ${DATA.lessons.length}</small></b><span>完成课程</span></div>
+                <div><b>${item.lessonDone}<small> / ${DATA.lessons.length}</small></b><span>完成课程</span></div>
                 <div><b>${item.examDone.length}<small> / ${DATA.exams.length}</small></b><span>通过考试</span></div>
                 <div><b>${formatDuration(item.progress.onlineSeconds)}</b><span>累计在线学习</span></div>
               </div>
@@ -3307,6 +3491,7 @@
     `;
   }
 
+  let adminStylesReady = false;
   function renderOps() {
     if (!Auth.isManager(Auth.session)) {
       setTop("权限不足", true);
@@ -3320,7 +3505,40 @@
       `;
       return;
     }
+    if (!adminStylesReady) {
+      setTop("运营事务", true);
+      setTab("me");
+      view().innerHTML = '<div class="card"><p role="status">正在加载运营事务…</p></div>';
+      const pending = view().firstElementChild;
+      loadAsset("adminStyles").then(() => {
+        adminStylesReady = true;
+        if (pending.isConnected && state.route.name === "ops") renderOps();
+      }).catch(() => {
+        if (!pending.isConnected) return;
+        pending.innerHTML = '<p>暂时无法加载运营事务。</p><button type="button">重新加载</button>';
+        pending.querySelector("button").onclick = renderOps;
+      });
+      return;
+    }
     const route = currentOpsRoute();
+    const people = initialPeople === Auth.peoplePending ? initialPeople : null;
+    if (people && ["staff", "notices", "tasks"].includes(route.section)) {
+      setTop("运营事务", true);
+      setTab("me");
+      view().innerHTML = '<div class="card"><p role="status">正在读取员工信息…</p></div>';
+      const pending = view().firstElementChild;
+      people.then(() => {
+        if (pending.isConnected) renderOps();
+      }, () => {
+        if (!pending.isConnected) return;
+        pending.innerHTML = '<p>暂时无法读取员工信息。</p><button type="button">重新加载</button>';
+        pending.querySelector("button").onclick = () => {
+          refreshInitialPeople(Auth.pull());
+          renderOps();
+        };
+      });
+      return;
+    }
     if (route.section === "layout" && !ContentSync.base) {
       setTop("首页布局", true);
       view().innerHTML = '<div class="card"><p role="status">正在读取已保存的首页配置…</p></div>';
@@ -3395,6 +3613,7 @@
       </div>
     `;
     if (isEditing && active === "lessons") {
+      loadAsset("documentStyles").catch(() => {});
       resizeLessonEditorFields(view());
       const doc = readDocumentEditor();
       if (doc) window.AcademyDocuments.mount(view().querySelector('[data-document-preview]'), doc);
@@ -3408,7 +3627,18 @@
     if (active === "status") window.AcademyDailyStatus.mountEditor();
     if (active === "tasks") refreshTaskBoardEditor();
     if (active === "security") {
-      window.AcademySecurity.mountEvents(view().querySelector('#security-events-root'),Auth);
+      const root = view().querySelector("#security-events-root");
+      const mount = () => {
+        root.innerHTML = '<p role="status">正在加载登录记录…</p>';
+        loadSecurity().then(() => {
+          if (root.isConnected && Auth.isManager(Auth.session)) window.AcademySecurity.mountEvents(root, Auth);
+        }).catch(() => {
+          if (!root.isConnected) return;
+          root.innerHTML = '<p>暂时无法加载登录记录。</p><button type="button">重新加载</button>';
+          root.querySelector("button").onclick = mount;
+        });
+      };
+      mount();
       view().querySelector('.ops-subtabs [aria-current="page"]')?.scrollIntoView({block:'nearest',inline:'center'});
     }
     if (active === "staff") {
@@ -3563,6 +3793,7 @@
       </article>
     `;
     if (lesson.type === "document") {
+      loadAsset("documentStyles").catch(() => {});
       window.AcademyDocuments.mount(view().querySelector('[data-document-preview]'), lesson.document).then(record => {
         if (record && state.route.id === lesson.id && !lesson.requiredExamId && !lesson.requireConfirmation) bindArticleAutoCompletion(lesson);
       });
@@ -4196,10 +4427,12 @@
   function updateNotificationButton() {
     const btn = document.getElementById("notification-btn");
     if (!btn || !Auth.session) return;
-    const count = inbox().unreadNotices.length;
+    const count = unreadNotificationCount();
+    const title = count ? `消息通知，${count} 条未读` : "消息通知";
+    if (btn.title === title && btn.firstElementChild) return;
     btn.innerHTML = `${svgIcon("bell")}${count ? `<span class="notification-count" aria-hidden="true">${count > 99 ? "99+" : count}</span>` : ""}`;
-    btn.title = count ? `消息通知，${count} 条未读` : "消息通知";
-    btn.setAttribute("aria-label", btn.title);
+    btn.title = title;
+    btn.setAttribute("aria-label", title);
   }
 
   function render() {
@@ -5102,7 +5335,19 @@
       </div>
     `;
     const form = document.getElementById("auth-form");
-    form.querySelector('[data-change-password]')?.addEventListener('click',()=>{if(!gateBusy)window.AcademySecurity.openPasswordDialog(form.elements.name.value);});
+    form.querySelector("[data-change-password]")?.addEventListener("click", async event => {
+      if (gateBusy) return;
+      const button = event.currentTarget;
+      button.disabled = true;
+      try {
+        await loadSecurity();
+        if (form.isConnected && !gateBusy) window.AcademySecurity.openPasswordDialog(form.elements.name.value);
+      } catch (error) {
+        if (form.isConnected) form.querySelector("#auth-error").textContent = error.message;
+      } finally {
+        button.disabled = false;
+      }
+    });
     const passwordInput = form.elements.password;
     form.querySelector("[data-password-toggle]").addEventListener("click", (event) => {
       const visible = passwordInput.type === "text";
@@ -5150,6 +5395,25 @@
     });
   }
 
+  function prefetchSubprograms(user) {
+    const connection = navigator.connection;
+    if (connection?.saveData || /2g$/.test(connection?.effectiveType || "")) return;
+    const template = document.getElementById("subprogram-prefetch");
+    if (!template) return;
+    const prefetch = () => {
+      if (Auth.session?.id !== user.id) return;
+      for (const link of template.content.querySelectorAll("link")) {
+        const shortcuts = link.dataset.shortcuts.split(" ");
+        if (!shortcuts.some(id => Auth.canShortcut(Auth.session, id))) continue;
+        document.head.append(link);
+      }
+    };
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      if (window.requestIdleCallback) window.requestIdleCallback(prefetch);
+      else setTimeout(prefetch, 0);
+    }));
+  }
+
   async function enterApp() {
     document.querySelector(".app").classList.remove("gated");
     const userId = Auth.session?.id;
@@ -5163,30 +5427,36 @@
     Live.hydrated = false;
     onRoute();
     if (!performance.getEntriesByName("academy-first-view").length) performance.mark("academy-first-view");
+    loadRealtimeAfterPaint();
+    prefetchSubprograms(Auth.session);
     window.AcademyStore.reliable.read(ContentSync.path, { cached: true }).then(payload => { ContentSync.apply(payload); return ContentSync.pull(); }).catch(() => {});
     ScheduleStatus.pull().catch(() => { });
     Live.connect().finally(() => Presence.start());
   }
 
+  let realtimeStartup;
   function loadRealtimeSdk() {
-    const activate = () => {
+    if (realtimeStartup || navigator.onLine === false) return;
+    const sdk = window.supabase?.createClient ? Promise.resolve() : loadAsset("realtimeSdk");
+    realtimeStartup = sdk.then(() => {
       window.APP_NETWORK?.patchSupabase();
       Auth.connectRealtime?.();
       ContentSync.connect();
       ScheduleStatus.connect();
       Live.scheduleReconnect(true);
-    };
-    if (window.supabase?.createClient) {
-      activate();
-      return;
-    }
-    if (document.querySelector("script[data-academy-realtime]")) return;
-    const script = document.createElement("script");
-    script.src = "../vendor/supabase.min.js";
-    script.async = true;
-    script.dataset.academyRealtime = "true";
-    script.onload = activate;
-    document.head.appendChild(script);
+    }).catch(() => { realtimeStartup = null; });
+  }
+
+  function loadRealtimeAfterPaint() {
+    requestAnimationFrame(() => requestAnimationFrame(loadRealtimeSdk));
+  }
+
+  let initialPeople;
+  function refreshInitialPeople(pending) {
+    if (!pending) return;
+    initialPeople = pending;
+    const clear = () => { if (initialPeople === pending) initialPeople = null; };
+    pending.then(clear, clear);
   }
 
   async function init() {
@@ -5228,6 +5498,7 @@
       ScheduleStatus.pull().catch(() => { });
     }, { passive: true });
     window.addEventListener("online", () => {
+      loadRealtimeSdk();
       Live.scheduleReconnect(true);
       ContentSync.pull().catch(() => { });
       ScheduleStatus.pull().catch(() => { });
@@ -5238,6 +5509,7 @@
     document.addEventListener("visibilitychange", () => {
       Presence.visibility();
       if (document.visibilityState === "visible") {
+        loadRealtimeSdk();
         ContentSync.pull().catch(() => { });
         ScheduleStatus.pull().catch(() => { });
       }
@@ -5247,7 +5519,9 @@
       Presence.capture(true);
     });
     let activeAccountId = Auth.session?.id;
+    let authReady = false;
     Auth.onChange((user) => {
+      if (!authReady) return;
       const sameAccount = user && user.id === activeAccountId;
       activeAccountId = user?.id;
       if (!user) return showGate();
@@ -5269,10 +5543,15 @@
       if (includes(ContentSync.path)) ContentSync.pull().catch(() => {});
       if (includes(ScheduleStatus.path)) ScheduleStatus.pull().catch(() => {});
     });
-    await Auth.start();
-    if (!Auth.session) { showGate(); performance.mark("academy-first-view"); }
-    else enterApp();
-    loadRealtimeSdk();
+    await Auth.start({ waitForPeople: false });
+    activeAccountId = Auth.session?.id;
+    refreshInitialPeople(Auth.peoplePending);
+    authReady = true;
+    if (!Auth.session) {
+      showGate();
+      performance.mark("academy-first-view");
+      loadRealtimeAfterPaint();
+    } else enterApp();
     requestAnimationFrame(loop);
   }
 
