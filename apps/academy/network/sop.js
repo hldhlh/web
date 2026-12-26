@@ -27,7 +27,16 @@ window.sopRequest = async (action, params = {}) => {
       }),
     },
   );
-  if (!response.ok) throw Error("数据库请求失败，请检查网络后重试");
+  if (!response.ok) {
+    if (action === "preview" && response.status === 400) {
+      const error = await response.json().catch(() => null);
+      // The previous RPC signals that it does not support preview with this error.
+      if (error?.code === "P0001" && error.message === "unknown action" &&
+          session.sessionToken === AcademyAuth.session?.sessionToken)
+        return window.sopRequest("template");
+    }
+    throw Error("数据库请求失败，请检查网络后重试");
+  }
   const result = await response.json();
   if (
     session.sessionToken !== AcademyAuth.session?.sessionToken ||

@@ -224,8 +224,8 @@ article {
   -webkit-text-fill-color: currentColor;
 }
 :is(#paper, .paper-copy) button {
-  -webkit-text-size-adjust: 100%;
-  text-size-adjust: 100%;
+  -webkit-text-size-adjust: none;
+  text-size-adjust: none;
   position: absolute;
   display: flex;
   flex-direction: column;

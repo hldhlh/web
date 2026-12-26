@@ -123,6 +123,46 @@ window.SopBook = (() => {
     }
     return Array.from(lines.values());
   }
+  function layoutFromPreview(snapshot) {
+    const { widths, ranges, inset, index } = snapshot;
+    const cells = snapshot.cells.map((cell) => ({ ...cell }));
+    const heights = [...snapshot.heights];
+    const borders = new Map(snapshot.borders);
+    const pages = () => (ranges.length ? ranges : [[0, heights.length]]).map(
+      ([start, end]) => ({
+        top: sum(heights, 0, start),
+        height: sum(heights, start, end),
+        repeat: index === 2 && start ? sum(heights, 0, 2) : 0,
+      }),
+    );
+    return {
+      cells,
+      lines: gridLines(cells, borders, widths, heights),
+      width: sum(widths, 0),
+      height: sum(heights, 0),
+      pages: pages(),
+      inset,
+      toJSON: () => snapshot,
+      fitRows(required) {
+        let changed = false;
+        for (const { y, v, ref } of cells) {
+          if (!required.has(ref)) continue;
+          const extra = required.get(ref) - sum(heights, y, v + 1);
+          if (extra <= 0) continue;
+          heights[v] += extra;
+          changed = true;
+        }
+        if (!changed) return;
+        for (const cell of cells) {
+          cell.top = sum(heights, 0, cell.y);
+          cell.height = sum(heights, cell.y, cell.v + 1);
+        }
+        this.height = sum(heights, 0);
+        this.pages = pages();
+        this.lines = gridLines(cells, borders, widths, heights);
+      },
+    };
+  }
   function open(file) {
     const original = bytes(file),
       parts = fflate.unzipSync(original);
@@ -210,44 +250,11 @@ window.SopBook = (() => {
         areas.matchAll(/\$[A-Z]\$(\d+):\$[A-Z]\$(\d+)/g),
         (m) => [+m[1] - 1, +m[2]],
       );
-      const pages = () => (ranges.length ? ranges : [[0, heights.length]]).map(
-        ([a, b]) => ({
-          top: sum(heights, 0, a),
-          height: sum(heights, a, b),
-          repeat: i === 2 && a ? sum(heights, 0, 2) : 0,
-        }),
-      );
       const margins = doc.querySelector("pageMargins");
       const inset = ["top", "right", "bottom", "left"].map(
         (side) => +(attr(margins, side) || 0) * 96,
       );
-      return {
-        cells,
-        lines: gridLines(cells, borders, widths, heights),
-        width: sum(widths, 0),
-        height: sum(heights, 0),
-        pages: pages(),
-        inset,
-        fitRows(required) {
-          // Grow the last row of a merged range only by the missing height.
-          let changed = false;
-          for (const { y, v, ref } of cells) {
-            if (!required.has(ref)) continue;
-            const extra = required.get(ref) - sum(heights, y, v + 1);
-            if (extra <= 0) continue;
-            heights[v] += extra;
-            changed = true;
-          }
-          if (!changed) return;
-          for (const cell of cells) {
-            cell.top = sum(heights, 0, cell.y);
-            cell.height = sum(heights, cell.y, cell.v + 1);
-          }
-          this.height = sum(heights, 0);
-          this.pages = pages();
-          this.lines = gridLines(cells, borders, widths, heights);
-        },
-      };
+      return layoutFromPreview({ cells, borders: [...borders], widths, heights, ranges, inset, index: i });
     }
     function output(data, only) {
       const copies = data.copies || [],
@@ -456,5 +463,5 @@ window.SopBook = (() => {
         "</xdr:wsDr>",
     );
   }
-  return { open };
+  return { open, layoutFromPreview };
 })();

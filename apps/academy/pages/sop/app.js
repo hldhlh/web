@@ -718,7 +718,9 @@
         checkExport();
         let blob;
         if (format === "xlsx") {
-          blob = new Blob([book.output(state.data, one ? idx : null)], {
+          const { file } = await sopRequest("template");
+          checkExport();
+          blob = new Blob([SopBook.open(file).output(state.data, one ? idx : null)], {
             type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
           });
         } else {
@@ -763,11 +765,22 @@
       }
     });
     const [template, current] = await Promise.all([
-      sopRequest("template"),
+      sopRequest("preview"),
       sopRequest("read"),
     ]);
     if (!active) return;
-    book = SopBook.open(template.file);
+    if (template.preview) {
+      const bytes = Uint8Array.from(atob(template.preview), (char) =>
+        char.charCodeAt(0),
+      );
+      const view = JSON.parse(fflate.strFromU8(fflate.gunzipSync(bytes)));
+      book = {
+        names: view.names,
+        layout: (index) => SopBook.layoutFromPreview(view.sheets[index]),
+      };
+    } else {
+      book = SopBook.open(template.file);
+    }
     state = current;
     notice.hidden = true;
     ui.hidden = false;
