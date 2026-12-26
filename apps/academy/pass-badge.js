@@ -79,11 +79,9 @@
   `;
   document.head.appendChild(style);
 
-  const statusLeaves = () => Array.from(document.querySelectorAll("span,strong,p,div"))
-    .filter((node) => !node.closest(".course-complete-badge")
-      && !node.closest(".learning-plan")
-      && node.children.length === 0
-      && /^(已通过|通过)$/.test(node.textContent.trim()));
+  const markers = "[data-course-pending=true],[data-course-learned=true],[data-exam-passed=true]";
+  const selector = `span,strong,p,div,${markers}`;
+  const changed = new Set();
 
   const findItem = (status) => {
     let node = status.parentElement;
@@ -97,7 +95,10 @@
     return null;
   };
 
+  const templates = new Map();
   const badge = (state = "passed") => {
+    const template = templates.get(state);
+    if (template) return template.cloneNode(true);
     const learned = state === "learned";
     const pending = state === "pending";
     const wrapper = document.createElement("span");
@@ -112,7 +113,8 @@
         <text class="ao-pass-en" x="61" y="56">${learned ? "LEARNED" : pending ? "TODO" : "PASS"}</text>
         <text class="ao-pass-cn" x="60" y="80">${learned ? "已学习" : pending ? "待学习" : "已通过"}</text>
       </svg>`;
-    return wrapper;
+    templates.set(state, wrapper);
+    return wrapper.cloneNode(true);
   };
 
   const decorate = (item, state = "passed") => {
@@ -123,13 +125,19 @@
   };
 
   const render = () => {
-    document.querySelectorAll('[data-course-pending="true"]').forEach((item) => decorate(item, "pending"));
-    document.querySelectorAll('[data-course-learned="true"]').forEach((item) => decorate(item, "learned"));
-    document.querySelectorAll('[data-exam-passed="true"]').forEach(decorate);
-    statusLeaves().forEach((status) => {
-      const item = findItem(status);
-      decorate(item);
-    });
+    const nodes = Array.from(changed).filter(node => node.isConnected);
+    changed.clear();
+    for (const node of nodes) {
+      if (node.dataset.coursePending === "true") decorate(node, "pending");
+      else if (node.dataset.courseLearned === "true") decorate(node, "learned");
+      else if (node.dataset.examPassed === "true") decorate(node);
+    }
+    for (const node of nodes) {
+      if (!node.matches("span,strong,p,div") || node.children.length ||
+          !/^(已通过|通过)$/.test(node.textContent.trim()) ||
+          node.closest(".course-complete-badge,.learning-plan")) continue;
+      decorate(findItem(node));
+    }
   };
 
   const schedule = () => {
@@ -141,6 +149,25 @@
     });
   };
 
+  const collectCandidate = node => {
+    if (node.matches(markers) || (!node.children.length && /^(已通过|通过)$/.test(node.textContent.trim()))) {
+      changed.add(node);
+    }
+  };
+  const collect = root => {
+    if (root.matches(selector)) collectCandidate(root);
+    root.querySelectorAll(selector).forEach(collectCandidate);
+  };
+  collect(document.body);
   schedule();
-  new MutationObserver(schedule).observe(document.body, { childList: true, subtree: true });
+  new MutationObserver(records => {
+    for (const record of records) {
+      if (record.target.closest(".ao-pass-badge")) continue;
+      if (record.target.matches(selector)) collectCandidate(record.target);
+      for (const node of record.addedNodes) {
+        if (node.nodeType === Node.ELEMENT_NODE && !node.matches(".ao-pass-badge")) collect(node);
+      }
+    }
+    if (changed.size) schedule();
+  }).observe(document.body, { childList: true, subtree: true });
 })();

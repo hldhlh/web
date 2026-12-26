@@ -15,7 +15,7 @@ test('group tasks expand current membership and deduplicate individually selecte
 test('home groups render disclosure, progress and retain expansion after refresh',()=>{
  const renderCode=source.slice(source.indexOf('  function renderHomeTaskItems('),source.indexOf('  function renderHome('));
  const render=new Function('expandTaskItems','examById','lessonById','taskBoardEntryKey','renderHomeTaskRow','taskBoardEntry','bestScore','isDone','taskEntryLabel','escapeHtml',renderCode+';return renderHomeTaskItems;')(
-  items=>expand(items,[{id:'l',groupIds:['g']}],[]),()=>null,id=>({id}), (kind,id)=>kind+':'+id,task=>`<button>${task.data.id}</button>`,()=>({title:'前厅课程'}),()=>0,()=>true,()=> '课程分组',value=>value
+  items=>expand(items,[{id:'l',groupIds:['g']}],[]),()=>null,id=>({id}), (kind,id)=>kind+':'+id,task=>({html:`<button>${task.data.id}</button>`}),()=>({title:'前厅课程'}),()=>0,()=>true,()=> '课程分组',value=>value
  );
  const html=render([{kind:'lesson-group',id:'g'},{kind:'lesson',id:'l'}],'stage',new Set(['stage:lesson-group:g']));
  assert.match(html,/<details[^>]* open>/);

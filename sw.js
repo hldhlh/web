@@ -98,6 +98,13 @@ async function trimContentCache(cache) {
 self.addEventListener('fetch', (event) => {
   if (!canCache(event.request)) return;
   const url = new URL(event.request.url);
+  // A normal Auto Office revisit can use the cached shell immediately.
+  // Explicit reloads and cache-refresh URLs must still consult the network.
+  if (event.request.mode === 'navigate' && event.request.cache === 'default' &&
+      !url.search && url.pathname.endsWith('/apps/academy/index.html')) {
+    event.respondWith(staleWhileRevalidate(event.request, event));
+    return;
+  }
   // Only a release-versioned static URL is immutable. Manifests and APIs bypass us.
   const version = url.searchParams.get('v');
   if (/^[0-9a-f]{7,40}$/i.test(version || '') && /\.(js|mjs|css|woff2?)$/.test(url.pathname)) {
@@ -124,13 +131,17 @@ self.addEventListener('fetch', (event) => {
 self.addEventListener('message', event => {
   if (event.data?.type !== 'CACHE_PAGE' || !Array.isArray(event.data.urls)) return;
   event.waitUntil((async () => {
-    const cache = await caches.open(CACHE_NAME);
+    const shell = await caches.open(CACHE_NAME);
+    const content = await caches.open(CONTENT_CACHE_NAME);
     await Promise.allSettled(event.data.urls.slice(0, 100).map(async value => {
       const url = new URL(value, self.location.origin);
-      const request = new Request(url.href);
+      const hashed = /^[0-9a-f]{16}$/i.test(url.searchParams.get('v') || '') && /\.(js|mjs|css|woff2?)$/.test(url.pathname);
+      const cache = hashed ? content : shell;
+      const request = new Request(url.href, { cache: hashed ? 'force-cache' : 'no-cache' });
       if (!canCache(request)) return;
       if (!(url.pathname.endsWith('/') || /\.(html|js|css|svg|ico|woff2?|ttf)$/.test(url.pathname))) return;
       if (!await cache.match(request)) await cache.add(request);
     }));
+    await trimContentCache(content);
   })());
 });

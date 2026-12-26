@@ -16,7 +16,7 @@ async page => {
       window.SCHEDULE_USES_PARENT_RUNTIME=true;
       window.AcademyAuth={session:people[0],list:()=>people,isManager:s=>s.role==='manager',pull:async()=>{},onChange:()=>()=>{}};
       const cloud=new Promise(resolve=>window.resolveSchedule=()=>resolve({rev:1,assignments:{[key]:people.map(p=>({userId:p.id,shift:'morning'}))}}));
-      window.AcademyStore={getJSON:async(path,options)=>options?.cached?null:cloud,channel:()=>({unsubscribe(){}})};
+      window.AcademyStore={getJSON:async(path,options)=>options?.cached?null:cloud,channel:()=>({send(){},unsubscribe(){}}),poll:()=>({stop(){}})};
     },variant);
     const geometry=()=>page.evaluate(()=>Object.fromEntries(['.calendar-toolbar','.calendar-card','#calendar-grid','.day-panel','.calendar-day .day-number'].map(selector=>{const r=document.querySelector(selector).getBoundingClientRect();return [selector,{x:r.x,y:r.y,width:r.width,height:r.height}]})));
     const initial=await geometry();
@@ -35,6 +35,29 @@ async page => {
     if(Math.abs(initial['.day-panel'].y-cloud['.day-panel'].y)>1) throw Error('Day panel moved during startup');
     const details=await page.evaluate(()=>({cells:document.querySelectorAll('button.calendar-day').length,editable:!document.getElementById('edit-day').hidden,overflow:document.documentElement.scrollWidth>innerWidth}));
     if(details.cells!==42 || !details.editable || details.overflow) throw Error(JSON.stringify(details));
+    const sync = await page.evaluate(async () => {
+      let reads = 0, resolveOld, saved;
+      const event = () => window.dispatchEvent(new CustomEvent('academy-data-updated', {detail:{paths:['academy/schedule.json']}}));
+      const wait = () => new Promise(resolve=>setTimeout(resolve, 0));
+      window.AcademyStore.getJSON = async () => {
+        reads++;
+        if (reads === 1) return new Promise(resolve=>{resolveOld=resolve;});
+        return saved;
+      };
+      for (let i=0;i<20;i++) event();
+      await wait();
+      if (reads !== 1) throw Error('Repeated same-turn reads');
+      window.AcademyStore.putJSON = async (_, next) => { saved = next; };
+      document.querySelector('#edit-day').click();
+      document.querySelector('#people-editor select').value = 'evening';
+      document.querySelector('#save-edit').click();
+      await wait();
+      resolveOld({rev:Date.now()+1000,assignments:{}});
+      await wait();
+      if (reads !== 2 || !document.querySelector('#day-schedule').textContent.includes('晚班')) throw Error('Stale response replaced a saved shift');
+      return true;
+    });
+    if (!sync) throw Error('Schedule sync failed');
     results.push({...variant,stable:true,...details});
   }
   return {passed:true,productionWrites:0,results};

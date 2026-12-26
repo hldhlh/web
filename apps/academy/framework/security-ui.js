@@ -44,7 +44,7 @@ window.AcademySecurity = (() => {
     };
     document.body.append(dialog);dialog.showModal();
   }
-  function mountEvents(container,auth) {
+  function mountEvents(container,auth,initialRequest) {
     let before=null,busy=false,revision=0;
     const root=el('section','security-events');
     const description=el('p','security-events-intro','登录活动 · 最近 90 天');
@@ -104,7 +104,9 @@ window.AcademySecurity = (() => {
       status.textContent='正在读取登录记录…';
       try{
         if(!auth.loginEvents)throw new Error('安全登录服务尚未启用，暂时无法读取记录');
-        const result=await auth.loginEvents({account:account.value,event:event.value,before:append?before:null});
+        const request=initialRequest;
+        initialRequest=null;
+        const result=await (request||auth.loginEvents({account:account.value,event:event.value,before:append?before:null}));
         if(!root.isConnected||current!==revision)return;
         if(!Array.isArray(result.events))throw new Error('登录记录响应异常，请重试');
         if(!append)list.replaceChildren();

@@ -130,10 +130,22 @@
   `;
   document.head.appendChild(style);
 
-  const leaves = () => Array.from(document.querySelectorAll("a,button,span,strong,p,div,h1,h2,h3,h4"))
-    .filter((node) => node.children.length === 0);
+  const labels = new Set(["待考试", "待复习", "重要考试", "岗前通关"]);
+  const selector = "a,button,span,strong,p,div,h1,h2,h3,h4";
+  const candidates = new Set();
+  const inOperations = () => document.querySelector(".app")?.classList.contains("ops-mode") ||
+    location.hash.startsWith("#/ops");
 
-  const exact = (text) => leaves().filter((node) => node.textContent.trim() === text);
+  const collect = node => {
+    if (node.matches(selector) && !node.children.length && labels.has(node.textContent.trim())) {
+      candidates.add(node);
+    }
+  };
+
+  const collectTree = root => {
+    collect(root);
+    root.querySelectorAll(selector).forEach(collect);
+  };
 
   const smallCard = (leaf, requiredText = "") => {
     let node = leaf.closest("a,button,[role='button']") || leaf.parentElement;
@@ -172,10 +184,10 @@
     ? '<svg viewBox="0 0 24 24"><path d="M7 3h10v4H7zM5 5h14a2 2 0 0 1 2 2v14H3V7a2 2 0 0 1 2-2Z"/><path d="M8 12h8m-8 4h5"/></svg>'
     : '<svg viewBox="0 0 24 24"><path d="M4 5h11a3 3 0 0 1 3 3v12H7a3 3 0 0 1-3-3V5Z"/><path d="M8 10h6m-6 4h4M18 8h2v9a3 3 0 0 1-3 3"/></svg>';
 
-  const addPriorityStrip = () => {
+  const addPriorityStrip = (matches) => {
     if (document.querySelector(".ao-priority-strip")) return;
-    const examLeaf = exact("待考试")[0];
-    const reviewLeaf = exact("待复习")[0];
+    const examLeaf = matches.get("待考试")?.[0];
+    const reviewLeaf = matches.get("待复习")?.[0];
     if (!examLeaf || !reviewLeaf) return;
     const examCard = smallCard(examLeaf);
     const reviewCard = smallCard(reviewLeaf);
@@ -206,16 +218,16 @@
     wrappers.forEach((wrapper) => wrapper.classList.add("ao-source-priority"));
   };
 
-  const examCard = (title, status) => exact(title).map((leaf) => smallCard(leaf, status)).find(Boolean);
-
-  const simplifyExamList = () => {
-    const heading = exact("重要考试")[0];
+  const simplifyExamList = (matches) => {
+    const heading = matches.get("重要考试")?.[0];
     if (heading && heading.dataset.aoClearHeading !== "true") {
       heading.dataset.aoClearHeading = "true";
       heading.textContent = "必做考试";
     }
 
-    const required = examCard("岗前通关", "关键考核");
+    const required = matches.get("岗前通关")?.map(leaf =>
+      leaf.closest('[data-ao-exam-clear="true"]') ? null : smallCard(leaf, "关键考核")
+    ).find(Boolean);
     if (!required || required.dataset.aoExamClear === "true") return;
     required.dataset.aoExamClear = "true";
     required.classList.add("ao-exam-compact");
@@ -240,10 +252,25 @@
   };
 
   const render = () => {
-    const app = document.querySelector(".app");
-    if (app?.classList.contains("ops-mode") || location.hash.startsWith("#/ops")) return;
-    addPriorityStrip();
-    simplifyExamList();
+    if (inOperations()) {
+      candidates.clear();
+      return;
+    }
+    const matches = new Map();
+    for (const node of candidates) {
+      const text = node.textContent.trim();
+      if (!node.isConnected || node.children.length || !labels.has(text)) {
+        candidates.delete(node);
+        continue;
+      }
+      if (!matches.has(text)) matches.set(text, []);
+      matches.get(text).push(node);
+    }
+    for (const nodes of matches.values()) {
+      nodes.sort((a, b) => a === b ? 0 : a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1);
+    }
+    addPriorityStrip(matches);
+    simplifyExamList(matches);
   };
 
   const schedule = () => {
@@ -255,6 +282,21 @@
     });
   };
 
-  schedule();
-  new MutationObserver(schedule).observe(document.body, { childList: true, subtree: true });
+  if (!inOperations()) {
+    collectTree(document.body);
+    schedule();
+  }
+  new MutationObserver(records => {
+    if (inOperations()) {
+      candidates.clear();
+      return;
+    }
+    for (const record of records) {
+      collect(record.target);
+      for (const node of record.addedNodes) {
+        if (node.nodeType === Node.ELEMENT_NODE) collectTree(node);
+      }
+    }
+    if (candidates.size) schedule();
+  }).observe(document.body, { childList: true, subtree: true });
 })();

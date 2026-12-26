@@ -16,7 +16,9 @@ window.AcademyAuth = (() => {
     return shortcuts.some(item => item.id === id) && canEnter(user) && (isManager(user) || (id === "sop" ? user.shortcutAccess?.sop === true : user.shortcutAccess?.[id] !== false));
   }
   if (window.ACADEMY_CONFIG?.authMode === 'server-v1') {
-    return window.AcademySecureAuth.create({ shortcuts, canShortcut, canEnter, canFull, isManager });
+    return window.AcademySecureAuth.create({ shortcuts, canShortcut, canEnter, canFull, isManager }, {
+      verifyOnLoad: document.currentScript?.hasAttribute("data-verify-on-load")
+    });
   }
   const FILE = "academy/accounts.json";
   const SESSION_KEY = "academy-session-v1";

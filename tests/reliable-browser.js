@@ -36,6 +36,8 @@ async page => {
     await sync.flush();
     assert((await sync.status()).entries.some(op => op.path === id), 'offline save survives failed sync');
     assert((await sync.read(id, { cached: true })).a === 2, 'offline read overlays pending edits');
+    assert(await sync.hasPendingProgress(id.slice(9)), 'pending progress is found by account key');
+    assert(!await sync.hasPendingProgress('another-user'), 'unrelated drafts do not block progress refresh');
     await sync.enqueue(id, { a: 3, b: 1 }, { a: 2, b: 1 });
     assert((await sync.status()).entries.filter(op => op.path === id).length === 1, 'consecutive edits coalesce');
     remote.set(id, { key: id, value: { a: 1, b: 2 }, version: 1 });
@@ -43,11 +45,13 @@ async page => {
     await sync.flush();
     assert(remote.get(id).value.a === 3 && remote.get(id).value.b === 2, 'independent edits merge without overwriting remote fields');
     assert(!(await sync.status()).entries.some(op => op.path === id), 'acknowledged operation is removed');
+    assert(!await sync.hasPendingProgress(id.slice(9)), 'acknowledged progress no longer blocks refresh');
     assert(updates.some(update => update.paths.includes(id)), 'core announces acknowledged writes without save-status UI');
     await sync.enqueue(id, { a: 4, b: 2 }, { a: 3, b: 2 });
     remote.set(id, { key: id, value: { a: 5, b: 2 }, version: 2 });
     await sync.flush();
     assert((await sync.status()).entries.find(op => op.path === id)?.conflict, 'same-field conflict retains local draft');
+    assert(await sync.hasPendingProgress(id.slice(9)), 'conflicted progress remains protected');
     assert(remote.get(id).value.a === 5, 'conflict does not overwrite cloud data');
     const independent = id + '-independent';
     await sync.enqueue(independent, {saved:true}, {});
@@ -68,10 +72,16 @@ async page => {
     const path = 'academy/schedule.json';
     const base = await sync.read(path);
     const next = copy(base); next.assignments['2026-09-02'] = [{ userId: 'b', shift: 'off' }];
-    await sync.enqueue(path, next, base); await sync.flush();
+    await sync.enqueue(path, next, base, { scheduleDay: '2026-09-02' }); await sync.flush();
     const schedule = await sync.read(path);
     assert(schedule.assignments['2026-09-01'][0].userId === 'a', 'migration preserves legacy schedule');
     assert(schedule.assignments['2026-09-02'][0].userId === 'b', 'schedule updates only changed day');
+    const feedbackPath = 'academy/daily-feedback.json';
+    const feedback = { items: [{ id: 'a', status: 'open' }, { id: 'b', status: 'open' }] };
+    await sync.enqueue(feedbackPath, feedback, { items: [] });
+    await sync.enqueue(feedbackPath, { items: [feedback.items[0]] }, feedback, { feedbackId: 'b' });
+    const remaining = await sync.read(feedbackPath, { cached: true });
+    assert(remaining.items.length === 1 && remaining.items[0].id === 'a', 'single feedback deletion preserves other queued entries');
     const recordKey = 'doc:academy/schedule.json:2026-09-02';
     const currentRecord = copy(remote.get(recordKey));
     remote.set(recordKey, {...currentRecord, version: currentRecord.version - 1, value: [{userId:'b',shift:'morning'}]});
@@ -79,6 +89,22 @@ async page => {
     remote.set(recordKey, currentRecord);
     remote.delete('doc:academy/schedule.json:2026-09-01');
     assert(!(await sync.read(path)).assignments['2026-09-01'], 'authoritative refresh removes deleted cached records');
+    const list = adapter.list;
+    adapter.list = async (prefix, known) => (await list(prefix)).map(row =>
+      known.find(item => item.key === row.key && item.version === row.version) || row);
+    await sync.read(path);
+    const db = await new Promise(resolve => {
+      const request = indexedDB.open('academy-reliable-v1');
+      request.onsuccess = () => resolve(request.result);
+    });
+    await new Promise(resolve => {
+      const tx = db.transaction('cache', 'readwrite');
+      tx.objectStore('cache').delete(recordKey);
+      tx.oncomplete = resolve;
+    });
+    db.close();
+    assert((await sync.read(path)).assignments['2026-09-02'][0].shift === 'off', 'missing cached data is fetched again even when the version is unchanged');
+    adapter.list = list;
     const savedCompare = adapter.compareAndSet;
     let release, entered;
     const inFlight = new Promise(resolve => { entered = resolve; });

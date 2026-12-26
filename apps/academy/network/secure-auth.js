@@ -15,10 +15,11 @@ window.AcademySecureAuth = (() => {
   };
   const sessionErrors = new Set(['SESSION_INVALID','SESSION_REPLACED','SESSION_ENDED','SESSION_EXPIRED','PASSWORD_CHANGED','ACCOUNT_BLOCKED']);
   const read = (storage, key, fallback) => { try { return JSON.parse(storage.getItem(key) || 'null') ?? fallback; } catch { return fallback; } };
-  function create(helpers) {
+  function create(helpers, { verifyOnLoad = false } = {}) {
     let session = read(sessionStorage, SESSION_KEY, null);
     let users = read(localStorage, PEOPLE_KEY, []);
     let generation = 0, check = null, peopleTask = null, channel = null, started = false;
+    let peopleRead;
     let authentication = null, release = Promise.resolve();
     const listeners = new Set();
     let deviceId;
@@ -99,6 +100,8 @@ window.AcademySecureAuth = (() => {
         if (generation !== captured || !session) return users;
         if (!Array.isArray(result.users)) throw new Error('员工信息暂时不可用');
         users = result.users;
+        peopleRead = { generation: captured, at: Date.now() };
+        if (!started && initialCheck?.generation === captured) initialCheck.peopleReady = true;
         try { localStorage.setItem(PEOPLE_KEY,JSON.stringify(users)); } catch {}
         const fresh = users.find(user => user.id === session.id);
         if (fresh) {
@@ -109,6 +112,13 @@ window.AcademySecureAuth = (() => {
       }).catch(error => { invalidate(error,captured); throw error; }).finally(() => { if (peopleTask === entry) peopleTask = null; });
       peopleTask = entry;
       return entry.promise;
+    }
+    function ensurePeople() {
+      if (peopleTask?.generation === generation) return peopleTask.promise;
+      if (peopleRead?.generation === generation && Date.now() - peopleRead.at < 15000) {
+        return Promise.resolve(users);
+      }
+      return pull();
     }
     function hint(event, userId) { channel?.send({type:'broadcast',event,payload:{userId}}); }
     function authenticate(action, name, password) {
@@ -121,6 +131,9 @@ window.AcademySecureAuth = (() => {
         // Explicit logout while a slow login is in flight must win.
         if (generation !== captured) throw new Error('登录状态已变化，请重试');
         write({ ...result.user, sessionToken:result.sessionToken, sessionVersion:result.sessionVersion, deviceId });
+        // A login completed while the app bundle was loading has already
+        // authenticated this session. Do not immediately repeat the RPC.
+        if (verifyOnLoad && !started) initialCheck = { generation, promise: Promise.resolve(true), at: Date.now() };
         hint('session',result.user.id);
         if (action === 'register') hint('accounts',result.user.id);
         pull().catch(() => {});
@@ -177,17 +190,30 @@ window.AcademySecureAuth = (() => {
       });
       return channel;
     }
+    // Only the main entry point overlaps verification with application loading.
+    // Consume this result once, even if the request finished before start().
+    let initialCheck = verifyOnLoad && session ? { generation, promise: verifySession(), at: Date.now() } : null;
     async function start({ waitForPeople = true } = {}) {
       if (started) return session;
       started = true; connectRealtime();
-      const resume = () => { if (!document.hidden && window.navigator?.onLine !== false) { verifySession(); pull().catch(() => {}); } };
-      document.addEventListener('visibilitychange',resume);
-      window.addEventListener('online',resume);
-      window.addEventListener('app-network-recovered',resume);
-      window.AcademyStore.poll(verifySession, { interval:15000 });
-      window.AcademyStore.poll(pull, { interval: () => channel?.connected ? 60000 : 15000 });
-      const verified = verifySession();
-      if (waitForPeople) {
+      const verification = window.AcademyStore.poll(verifySession, { interval:15000 });
+      const directory = window.AcademyStore.poll(pull, { interval: () => channel?.connected ? 60000 : 15000 });
+      // AcademyStore already refreshes both jobs on visibility and network recovery.
+      if (!verification?.refresh || !directory?.refresh) {
+        const resume = () => { if (!document.hidden && window.navigator?.onLine !== false) { verifySession(); pull().catch(() => {}); } };
+        document.addEventListener('visibilitychange',resume);
+        window.addEventListener('online',resume);
+        window.addEventListener('app-network-recovered',resume);
+      }
+      const fresh = initialCheck?.generation === generation && Date.now() - initialCheck.at < 15000;
+      const verified = fresh ? initialCheck.promise : verifySession();
+      // A successful early login may also have finished loading the directory.
+      // Failed reads still retry and pending reads use pull's in-flight promise.
+      const peopleReady = fresh && initialCheck.peopleReady;
+      initialCheck = null;
+      if (peopleReady) {
+        await verified;
+      } else if (waitForPeople) {
         await Promise.all([verified, pull().catch(() => {})]);
       } else {
         // Start the background refresh after verification so its profile cannot
@@ -200,7 +226,7 @@ window.AcademySecureAuth = (() => {
     return {
       ...helpers, get session() { return session; }, secure:true,
       login:(name,password) => authenticate('login',name,password), register:(name,password) => authenticate('register',name,password),
-      logout, changePassword, setAccess, setShortcutAccess, verifySession, pull, start, connectRealtime, consumeNotice,
+      logout, changePassword, setAccess, setShortcutAccess, verifySession, pull, ensurePeople, start, connectRealtime, consumeNotice,
       get peoplePending() { return peopleTask?.generation === generation ? peopleTask.promise : null; },
       list:() => users, onChange:fn => { listeners.add(fn); return () => listeners.delete(fn); },
       loginEvents:filters => privileged('events',filters || {})

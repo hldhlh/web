@@ -34,9 +34,11 @@
     for (const node of old) if (!retained.has(node)) node.remove();
   }
 
-  function preserveScroll(root, update) {
-    const candidates = root.querySelectorAll("[data-sync-key],[data-date],.lesson-card,.card");
-    const anchor = Array.from(candidates).find(node => node.getBoundingClientRect().bottom > 0);
+  function preserveScroll(root, update, anchor) {
+    if (anchor === undefined) {
+      const candidates = root.querySelectorAll("[data-sync-key],[data-date],.lesson-card,.card");
+      anchor = Array.from(candidates).find(node => node.getBoundingClientRect().bottom > 0);
+    }
     const top = anchor?.getBoundingClientRect().top;
     const scroller = root.closest(".app.home-scroll") ? document.getElementById("view") : window;
     const x = scroller === window ? window.scrollX : scroller.scrollLeft;
@@ -46,10 +48,29 @@
     else scroller.scrollTo({ left: x, top: y, behavior: "instant" });
   }
 
+  const snapshots = new WeakMap();
+
   function html(root, value) {
+    // External edits (including disclosure toggles) invalidate the shortcut.
+    // takeRecords also catches changes made earlier in the same task.
+    let snapshot = snapshots.get(root);
+    if (snapshot && snapshot.value === value && !snapshot.observer.takeRecords().length) return;
+    if (snapshot) snapshot.value = null;
     const template = document.createElement("template");
     template.innerHTML = value;
     preserveScroll(root, () => reconcile(root, template.content));
+    if (!snapshot) {
+      snapshot = { observer: new MutationObserver(() => { snapshot.value = null; }) };
+      snapshot.observer.observe(root, { subtree: true, childList: true, attributes: true, characterData: true });
+      snapshots.set(root, snapshot);
+    }
+    snapshot.observer.takeRecords();
+    snapshot.value = value;
   }
-  window.AcademyStableView = { html, preserveScroll };
+  function patchRow(current, next) {
+    // Filtering belongs to the live view, outside the generated row markup.
+    if (current.hidden) next.hidden = true;
+    patch(current, next);
+  }
+  window.AcademyStableView = { html, preserveScroll, patchRow };
 })();

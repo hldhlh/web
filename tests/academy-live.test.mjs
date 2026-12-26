@@ -10,14 +10,30 @@ function fixture() {
   const client = { channel() { const c = { on(type, filter, fn) { this.deliver = fn; return this; }, subscribe(fn) { this.status = fn; } }; channels.push(c); return c; }, removeChannel() {} };
   const state = { progress: { completed: { local: true } } };
   const saved = new Map();
+  const currentOpsRoute = () => state.route;
   const context = { state, normalizeProgress: value => value, localStorage: { setItem: (key, value) => saved.set(key, value) }, defaults: () => ({}), Auth: { session: { id: 'a' } }, navigator: { onLine: true }, document: { hidden: false, getElementById: () => el },
     progressTable: () => 'progress', setTimeout: (fn, delay) => { timers.set(++seq, { fn, delay }); return seq; }, clearTimeout: id => timers.delete(id), setInterval: () => ++seq, clearInterval() {},
-    window: { AcademyStore: { poll: () => ({stop(){}}), realtimeClient: () => client, reliable: { status: async () => ({ entries: [] }) }, restSelect: () => { reads++; return response; } } } };
+    window: { AcademyStore: { poll: () => ({stop(){}}), realtimeClient: () => client, reliable: { hasPendingProgress: async () => false }, restSelect: () => { reads++; return response; } } } };
+  context.currentOpsRoute = currentOpsRoute;
   vm.runInNewContext('const Live = {' + source + '\nglobalThis.live = Live;', context);
   context.live.ingestStaff = () => {};
   context.live.refreshView = () => {};
   return { ...context, saved, channels, timers, el, resolveRead, reads: () => reads, settle: () => new Promise(setImmediate) };
 }
+test('presence updates persist without redrawing the workbench and refresh visible staff durations', () => {
+  const f = fixture();
+  f.state.route = {name:'home'};
+  Object.assign(f.state.progress, {onlineSeconds:0, minutes:0, lastSeenAt:0});
+  const row = {ts:1, payload:{completed:{local:true}, onlineSeconds:60, minutes:1, lastSeenAt:100}};
+  assert.equal(f.live.applyRow(row), false);
+  assert.equal(f.state.progress.onlineSeconds, 60);
+  assert.equal(JSON.parse(f.saved.get('academy-progress-cache-a')).lastSeenAt, 100);
+  f.state.progress.completed.local = false;
+  assert.equal(f.live.base.completed.local, true);
+  assert.equal(f.live.applyRow({...row, ts:2, payload:{...row.payload, completed:{local:true}}}), true);
+  f.state.route = {name:'ops', section:'staff'};
+  assert.equal(f.live.applyRow({...row, ts:3, payload:{...row.payload, onlineSeconds:120, minutes:2}}), true);
+});
 test('subscribes before slow HTTP finishes; polling and events share a read', async () => {
   const f = fixture(); const connecting = f.live.connect();
   assert.equal(f.channels.length, 1);
@@ -49,12 +65,12 @@ function update(id = 'a', ts = 10) {
 test('pending offline writes protect progress and cache from early UPDATE and DELETE', async () => {
   for (const event of [update(), { eventType: 'DELETE', old: { user_id: 'a' } }]) {
     const f = fixture(); let finish;
-    f.window.AcademyStore.reliable.status = () => new Promise(resolve => { finish = resolve; });
+    f.window.AcademyStore.reliable.hasPendingProgress = () => new Promise(resolve => { finish = resolve; });
     const connecting = f.live.connect();
     f.channels[0].deliver(event);
     assert.equal(f.state.progress.completed.local, true);
     assert.equal(f.saved.size, 0);
-    finish({ entries: [{ path: 'progress:a' }] }); await connecting;
+    finish(true); await connecting;
     assert.equal(f.state.progress.completed.local, true);
     assert.equal(f.saved.size, 0);
     assert.equal(f.reads(), 0);
@@ -62,9 +78,9 @@ test('pending offline writes protect progress and cache from early UPDATE and DE
 });
 test('clean queue replays deferred update and rejects an older HTTP snapshot', async () => {
   const f = fixture(); let finish;
-  f.window.AcademyStore.reliable.status = () => new Promise(resolve => { finish = resolve; });
+  f.window.AcademyStore.reliable.hasPendingProgress = () => new Promise(resolve => { finish = resolve; });
   const connecting = f.live.connect(); f.channels[0].deliver(update());
-  finish({ entries: [] }); await f.settle();
+  finish(false); await f.settle();
   assert.equal(f.state.progress.completed.remote, true);
   f.resolveRead([{ user_id: 'a', ts: 5, payload: { completed: { stale: true } } }]);
   await connecting;
@@ -72,31 +88,31 @@ test('clean queue replays deferred update and rejects an older HTTP snapshot', a
 });
 test('failed queue inspection stays closed and recovers on a later successful check', async () => {
   const f = fixture();
-  f.window.AcademyStore.reliable.status = async () => { throw Error('IndexedDB unavailable'); };
+  f.window.AcademyStore.reliable.hasPendingProgress = async () => { throw Error('IndexedDB unavailable'); };
   await f.live.connect(); f.channels[0].deliver(update());
   assert.equal(f.state.progress.completed.local, true); assert.equal(f.saved.size, 0);
-  f.window.AcademyStore.reliable.status = async () => ({ entries: [] });
+  f.window.AcademyStore.reliable.hasPendingProgress = async () => false;
   f.resolveRead([]); await f.live.pull();
   assert.equal(f.state.progress.completed.remote, true);
 });
 test('account switch discards delayed queue results and old-channel deliveries', async () => {
   const f = fixture(); const checks = [];
-  f.window.AcademyStore.reliable.status = () => new Promise(resolve => checks.push(resolve));
+  f.window.AcademyStore.reliable.hasPendingProgress = () => new Promise(resolve => checks.push(resolve));
   const first = f.live.connect(); f.channels[0].deliver(update());
   f.Auth.session = { id: 'b' };
   const second = f.live.connect(); f.channels[0].deliver(update('b'));
-  checks[0]({ entries: [] }); await first;
+  checks[0](false); await first;
   assert.equal(f.live.progressGate.ready, false); assert.equal(f.saved.size, 0);
-  checks[1]({ entries: [] }); f.resolveRead([]); await second;
+  checks[1](false); f.resolveRead([]); await second;
   assert.equal(f.state.progress.completed.local, true); assert.equal(f.saved.size, 0);
 });
 test('local save during queue inspection takes priority over its stale result', async () => {
   const f = fixture(); let finish;
-  f.window.AcademyStore.reliable.status = () => new Promise(resolve => { finish = resolve; });
+  f.window.AcademyStore.reliable.hasPendingProgress = () => new Promise(resolve => { finish = resolve; });
   f.window.AcademyStore.saveProgress = async () => {};
   const connecting = f.live.connect();
   f.live.push(); f.channels[0].deliver(update());
-  finish({ entries: [] }); await connecting;
+  finish(false); await connecting;
   assert.equal(f.state.progress.completed.local, true);
   assert.equal(JSON.parse(f.saved.get('academy-progress-cache-a')).completed.local, true);
   assert.equal(f.reads(), 0);

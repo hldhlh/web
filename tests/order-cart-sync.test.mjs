@@ -72,3 +72,21 @@ test('batch upload concurrency is bounded and storage failure rejects before ack
   f.failStorage();assert.throws(()=>f.sync.enqueue(date,99,1,false),/quota/);
   assert.equal(f.sync.pendingCount,0);
 });
+
+test('a slow product does not block the next queued product', async () => {
+  const f = fixture();
+  let release;
+  const slow = new Promise(resolve => { release = resolve; });
+  f.setHandler(async op => {
+    if (op.product_id === 1) await slow;
+    return {error:null};
+  });
+  for (let id = 1; id <= 8; id++) f.sync.enqueue(date,id,1,false);
+  const pending = f.sync.flush();
+  await new Promise(resolve => setImmediate(resolve));
+  const started = f.calls.length;
+  release();
+  await pending;
+  assert.equal(started,8);
+  assert.equal(f.sync.pendingCount,0);
+});

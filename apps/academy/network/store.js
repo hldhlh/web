@@ -201,7 +201,7 @@ window.AcademyStore = (() => {
     removeAllChannels: () => Promise.all([...subscriptions].map(channel => channel.unsubscribe()))
   };
   function realtimeClient() { return clientFacade; }
-  function resetConnections() {
+  function resetConnections(refresh = true) {
     cancelProbe();
     clearTimeout(networkResetTimer);
     networkResetTimer = setTimeout(() => {
@@ -211,7 +211,7 @@ window.AcademyStore = (() => {
       for (const channel of [...subscriptions]) channel.restart();
       // Never block a replacement transport on an old unsubscribe acknowledgement.
       if (previous) safely(() => previous.removeAllChannels());
-      refreshPolls();
+      if (refresh) refreshPolls();
       window.dispatchEvent(new CustomEvent('academy-realtime-reset'));
     }, 180);
   }
@@ -221,7 +221,7 @@ window.AcademyStore = (() => {
     if (probing) return;
     const socket = rawClient?.realtime;
     if (!online() || !socket?.isConnected?.() || !socket.onHeartbeat || !socket.sendHeartbeat) {
-      resetConnections(); return;
+      resetConnections(false); return;
     }
     // Visibility and connection events do not prove a working socket is dead.
     // Validate it with one heartbeat rather than paying DNS/TLS/join again.
@@ -235,8 +235,9 @@ window.AcademyStore = (() => {
     }
   }
   window.addEventListener('app-network-recovered', recoverConnections);
-  window.addEventListener('offline', resetConnections);
-  window.addEventListener('online', recoverConnections);
+  window.addEventListener('offline', () => resetConnections());
+  // APP_NETWORK emits app-network-recovered synchronously on online.
+  if (!window.APP_NETWORK) window.addEventListener('online', recoverConnections);
   window.addEventListener('app-network-change', () => {
     if (rawClient && selectedRealtimeOrigin() !== rawOrigin) recoverConnections();
   });
@@ -347,7 +348,7 @@ window.AcademyStore = (() => {
     "academy/schedule.json": "academy-schedule-cache-v1",
     "academy/daily-feedback.json": "academy-daily-feedback-cache-v1"
   };
-  const copy = value => value == null ? value : JSON.parse(JSON.stringify(value));
+  const parseSnapshot = text => text == null ? text : JSON.parse(text);
   function localFallback(path) {
     try {
       const data = JSON.parse(localStorage.getItem(cacheKeys[path]) || "null");
@@ -431,8 +432,7 @@ window.AcademyStore = (() => {
       return rows.map(row => index.get(row.user_id)).filter(Boolean);
     }
   });
-  async function getJSON(path, options = {}) {
-    if (!reliable?.tracked(path)) return getLegacyJSON(path, options);
+  async function getSnapshot(path, options = {}) {
     const key = `${path}:${options.cached ? 'cached' : 'remote'}`;
     let pending = reads.get(key);
     if (!pending) {
@@ -445,28 +445,38 @@ window.AcademyStore = (() => {
           value = await reliable.read(path, { cached: true });
         }
         if (value == null || (options.cached && !value.rev)) value = localFallback(path) || value;
-        if ((generations.get(path) || 0) === generation) bases.set(path, copy(value));
-        return value;
+        // Keep the immutable wire representation as the merge base. Readers
+        // share serialization but each receives its own mutable document.
+        const snapshot = value == null ? value : JSON.stringify(value);
+        if ((generations.get(path) || 0) === generation) bases.set(path, snapshot);
+        return snapshot;
       })();
       reads.set(key, pending);
       const clear = () => { if (reads.get(key) === pending) reads.delete(key); };
       pending.then(clear, clear);
     }
+    return pending;
+  }
+  async function getJSON(path, options = {}) {
+    if (!reliable?.tracked(path)) return getLegacyJSON(path, options);
     // Share only in-flight work, never mutable objects or a stale time-based cache.
-    return copy(await pending);
+    return parseSnapshot(await getSnapshot(path, options));
   }
   async function putJSON(path, data, options = {}) {
     if (!reliable?.tracked(path)) return putLegacyJSON(path, data);
-    const base = options.base !== undefined ? options.base : bases.get(path) ?? localFallback(path);
+    const base = options.base !== undefined
+      ? options.base
+      : parseSnapshot(bases.get(path)) ?? localFallback(path);
+    const snapshot = data == null ? data : JSON.stringify(data);
     invalidateReads(path);
-    const result = await reliable.enqueue(path, data, copy(base));
+    const result = await reliable.enqueue(path, data, base, options);
     invalidateReads(path);
-    bases.set(path, copy(data));
-    return result;
+    bases.set(path, snapshot);
+    return options.returnSnapshot ? { ...result, snapshot } : result;
   }
   async function saveProgress(id, data, base) {
     return reliable.enqueue(`progress:${id}`, data, base);
   }
   // Progress is already a single database row, unlike the legacy JSON documents.
-  return { origin, headers, objectUrl, getJSON, putJSON, saveProgress, restSelect, restUpsert, realtimeClient, channel, poll, connectionStatus, reliable };
+  return { origin, headers, objectUrl, getJSON, getSnapshot, putJSON, saveProgress, restSelect, restUpsert, realtimeClient, channel, poll, connectionStatus, reliable };
 })();

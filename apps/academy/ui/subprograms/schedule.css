@@ -630,6 +630,7 @@ html { scrollbar-gutter: auto; }
 @media (min-width: 960px) {
   .schedule-content { grid-template-columns: minmax(0, 600px) minmax(260px, 310px); gap: 16px; align-items: start; }
   .day-panel.ao-popover { position: static; width: auto; max-height: none; overflow: visible; }
+  #schedule-app[aria-busy="true"] .day-panel[hidden] { display: block !important; visibility: hidden; }
 }
 
 /* Use the wider desktop calendar for actual assignment text, not just dots. */
@@ -647,6 +648,21 @@ html { scrollbar-gutter: auto; }
 /* Legend explains the same person colors used by the calendar. */
 .schedule-legend { display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px 14px; margin-top: 10px; padding: 12px 2px 2px; background-image: var(--ao-divider); background-repeat: no-repeat; background-position: top; background-size: 100% 1px; }
 .schedule-legend[hidden] { display: none; }
+/* Reserve the typical wrapped legend footprint only during the first read.
+   The actual entries determine the height once the schedule is available. */
+#schedule-app[data-loading] .schedule-legend[hidden] {
+  display: flex !important;
+  visibility: hidden;
+}
+#schedule-app[data-loading] .schedule-legend[hidden]:empty {
+  font-size: 13px;
+  margin: 0;
+  padding: 0;
+  min-height: var(--legend-space, calc(1.5em + 24px));
+}
+@media (max-width: 520px) {
+  #schedule-app[data-loading] .schedule-legend[hidden]:empty { min-height: var(--legend-space, calc(4.5em + 38px)); }
+}
 .schedule-legend__title { flex: none; color: var(--muted); font-size: 13px; }
 .schedule-legend__items { display: flex; flex-wrap: wrap; gap: 8px 14px; min-width: 0; }
 .schedule-legend__item { display: inline-flex; align-items: center; gap: 6px; color: var(--text); font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }

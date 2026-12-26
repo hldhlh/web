@@ -40,7 +40,13 @@
       this.on('error', () => this.recover());
     }
     on(type, fn) { this.video.addEventListener(type, fn); this.listeners.push([type, fn]); }
-    wait() { if (!this.deadline) this.deadline = this.clock() + 15000; }
+    wait() {
+      if (this.deadline || this.disposed) return;
+      this.deadline = this.clock() + 15000;
+      clearTimeout(this.watchdog);
+      this.watchdog = setTimeout(() => this.tick(), 15000);
+      this.watchdog?.unref?.();
+    }
     tick() { if (!this.disposed && this.deadline && this.clock() >= this.deadline) this.recover(); }
     play() {
       const p = this.video.play();
@@ -58,7 +64,8 @@
         this.wanted = !this.video.paused || this.wanted;
       }
       if (manual) { this.retries = 0; this.failed.clear(); }
-      this.index = index; this.loading = true; this.deadline = this.clock() + 15000;
+      this.index = index; this.loading = true; this.deadline = 0;
+      this.wait();
       this.report('正在加载' + this.sources[index].label + '视频…', index);
       this.video.src = this.sources[index].url; this.video.load();
     }
@@ -73,23 +80,23 @@
       this.loading = false; this.wanted = false;
       this.report('视频暂时无法加载，请重试，或在浏览器中打开视频。', this.index, true);
     }
-    dispose() { this.disposed = true; this.listeners.forEach(([t, f]) => this.video.removeEventListener(t, f)); this.deadline = 0; }
+    dispose() { this.disposed = true; clearTimeout(this.watchdog); this.listeners.forEach(([t, f]) => this.video.removeEventListener(t, f)); this.deadline = 0; }
   }
   if (typeof module !== 'undefined') module.exports = { sourcesFor, Recovery };
   if (!root.document) return;
   const script = document.currentScript;
   const manifestUrl = new URL('./video-sources.json', script?.src || location.href);
   let manifest = {}, active = null;
+  root.academyInitialVideoSource = original => sourcesFor(original, manifest)[0]?.url || original;
   const abort = new AbortController();
   const timeout = setTimeout(() => abort.abort(), 5000);
   const ready = fetch(manifestUrl, { signal: abort.signal, cache: 'no-cache' })
     .then(r => r.ok ? r.json() : {}).then(x => { manifest = x; }).catch(() => {}).finally(() => clearTimeout(timeout));
-  function attach() {
-    const video = document.getElementById('lesson-video');
+  root.attachAcademyVideoRecovery = video => {
     if (active?.video === video) return;
     if (active) { active.dispose(); active = null; }
     if (!video) return;
-    const original = video.getAttribute('src');
+    const original = video.dataset.originalSource || video.getAttribute('src');
     ready.then(() => {
       if (!video.isConnected || active?.video === video) return;
       const sources = sourcesFor(original, manifest); if (!sources.length) return;
@@ -113,13 +120,10 @@
       select.addEventListener('change', () => controller.switchTo(Number(select.value), true));
       retry.addEventListener('click', () => { controller.wanted = true; controller.switchTo(0, true); });
       // Start small on every network; no carrier or country is assumed to be fast.
-      if (video.currentTime === 0 && video.paused && sources[0].url !== original) controller.switchTo(0);
+      if (video.currentTime === 0 && video.paused && sources[0].url !== original && video.src !== sources[0].url) controller.switchTo(0);
       else if (video.error) controller.recover();
       else if (video.readyState === 0) { controller.loading = true; controller.wait(); }
     });
-  }
-  new MutationObserver(attach).observe(document.body, { childList: true, subtree: true });
-  setInterval(() => { if (active?.video.isConnected) active.tick(); }, 1000);
+  };
   addEventListener('online', () => { if (active && active.video.error) active.switchTo(0, true); });
-  attach();
 })(typeof window === 'undefined' ? globalThis : window);

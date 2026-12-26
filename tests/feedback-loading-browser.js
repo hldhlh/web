@@ -17,6 +17,7 @@ async page => {
     window.AcademyStore={
       getJSON:(_,options)=>options?.cached?new Promise(resolve=>{releaseCache=resolve}):new Promise(resolve=>{remoteCalls++;resolveRemote=resolve}),
       putJSON:async(_,next,{base})=>{assert(base.items.length===1,'write uses captured merge base');writes++;current=next},
+      poll:()=>({stop(){}}),
       channel:()=>({unsubscribe(){},send(){throw new Error('premature broadcast')}})
     };
     new Function(stable)();new Function(app)();
@@ -37,6 +38,17 @@ async page => {
     assert(remoteCalls===2,'one catch-up after interrupted read');
     resolveRemote(current);await tick();
     assert(document.querySelector('#sync-status').textContent==='','no lingering inline sync message');
+    const unchanged=document.querySelector('.feedback-item:not([data-sync-key="existing"])');
+    const action=unchanged.querySelector('[data-status-action]');
+    action.focus();
+    window.dispatchEvent(new CustomEvent('academy-data-updated',{detail:{paths:['academy/daily-feedback.json']}}));
+    resolveRemote({...current,items:current.items.map(entry=>entry.id==='existing'?{...entry,status:'resolved'}:entry)});
+    await tick();
+    assert(!card.isConnected && unchanged.isConnected && document.activeElement===action,'resolved row leaves the pending filter without moving focus');
+    window.dispatchEvent(new CustomEvent('academy-data-updated',{detail:{paths:['academy/daily-feedback.json']}}));
+    resolveRemote({...current,items:current.items.map(entry=>entry.id==='existing'?{...entry,title:'重新打开'}:entry)});
+    await tick();
+    assert(document.querySelector('[data-sync-key="existing"] h3').textContent==='重新打开','same revision can restore a changed row');
     return {passed:true,scenarios:['cache-first paint','safe hydration','stable card','local-first submission','read/write race protection','quiet status'],productionWrites:0};
   },{app,stable});
 }

@@ -155,6 +155,18 @@
 .staff-toolbar select { min-height: 44px; font-size: 17px; }
 .staff-member[hidden] { display: none; }
 
+/* Keep the whole roster searchable and defer layout of offscreen cards.
+   The browser remembers each card's measured size after its first display. */
+.staff-list:has(> :nth-child(40)) > .staff-member:not(.is-loading) {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 244px;
+}
+@media (max-width: 600px) {
+  .staff-list:has(> :nth-child(40)) > .staff-member:not(.is-loading) {
+    contain-intrinsic-block-size: auto 313px;
+  }
+}
+
 /* Employee grouping: quiet summary in the list, editing in a focused sheet. */
 .staff-group-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin: 0 20px 18px; padding: 12px 16px; border-radius: 14px; background: var(--bg); }
 .staff-group-row > div { display: grid; gap: 4px; min-width: 0; }

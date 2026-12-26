@@ -41,6 +41,21 @@ function fixture() {
   };
   return {store:window.AcademyStore,window,document,navigator,clients,timers,emit,advance,settle};
 }
+test('a recovery and its delayed transport reset refresh each polling job only once', async () => {
+  const f = fixture();
+  let reads = 0;
+  f.store.poll(() => { reads++; });
+  f.emit('app-network-recovered');
+  await f.advance(500);
+  assert.equal(reads, 1);
+  assert.equal(f.store.connectionStatus().recoveries, 1);
+  f.document.hidden = true;
+  f.emit('visibilitychange');
+  f.document.hidden = false;
+  f.emit('visibilitychange');
+  await f.advance(500);
+  assert.equal(reads, 2);
+});
 test('network recovery rebuilds one shared transport without awaiting old socket closure', async () => {
   const f=fixture();let connected=0;
   const a=f.store.channel('a',{connected:()=>connected++}),b=f.store.channel('b',{});

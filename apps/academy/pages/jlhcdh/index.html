@@ -397,6 +397,8 @@
         const SB_KEY = window.JLHCDH_CONFIG.key;
         const sb = window.supabase.createClient(SB_URL, SB_KEY, { auth: { persistSession: false } });
 
+        const businessDateFormat = new Intl.DateTimeFormat('en', {timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit'});
+        const calendarDates = new WeakMap();
         const state = {
             products: [],
             orders: {},
@@ -684,7 +686,8 @@
                 const cachedCart = readCache(`${CACHE_KEYS.cart}:${dateStr}`, Infinity);
                 state.orders = window.OrderCartSync.overlay(dateStr, cachedCart && typeof cachedCart === 'object' ? cachedCart : {});
                 renderProducts();
-                await fetchCart();
+                await fetchCart({ navigation: true });
+                if (state.currentDate !== dateStr) return;
                 renderProducts();
                 runAfterFirstPaint(fetchOrderPredictions, 500);
                 if (document.getElementById('ordersPage').classList.contains('active')) {
@@ -694,7 +697,7 @@
 
             const updateHasDataMarkers = async (instance) => {
                 await fetchHistoryDates();
-                instance.redraw();
+                redrawCalendarIfChanged(instance);
             };
 
             const fpConfig = {
@@ -711,6 +714,7 @@
                 },
                 // 标记有数据的日期
                 onDayCreate: function (dObj, dStr, fp, dayElem) {
+                    calendarDates.set(fp, state.hasDataDates);
                     const dateStr = fp.formatDate(dayElem.dateObj, "Y-m-d");
                     if (state.hasDataDates.has(dateStr)) {
                         dayElem.classList.add("has-data-dot");
@@ -776,13 +780,14 @@
                 if (error) throw error;
 
                 const stats = {};
+                const products = productIndexById();
                 data.forEach(item => {
                     const pid = item.product_id;
                     const qty = parseFloat(item.quantity) || 0;
                     if (qty <= 0) return;
 
                     if (!stats[pid]) {
-                        const product = state.products.find(p => p.id == pid);
+                        const product = products.get(String(pid));
                         stats[pid] = {
                             id: pid,
                             name: product ? product.name : `未知商品(${pid})`,
@@ -829,7 +834,7 @@
                 return;
             }
 
-            const maxQty = Math.max(...filteredData.map(d => d[sortKey]), 1);
+            const maxQty = Math.max(filteredData[0][sortKey], 1);
             let html = '<div style="display: flex; flex-direction: column; gap: 20px;">';
 
             filteredData.forEach((item, index) => {
@@ -897,13 +902,24 @@
 
         const cartFlights = new Map();
         let remoteCartRevision = 0;
-        function fetchCart() {
+        function fetchCart({ navigation = false } = {}) {
             const date = state.currentDate;
             const existing = cartFlights.get(date);
-            if (existing) { existing.again = true; return existing.promise; }
+            if (existing) {
+                // Navigating back can reuse the in-flight read unless an edit
+                // or a remote event invalidated the snapshot.
+                if (!navigation || existing.local !== window.OrderCartSync.revision ||
+                    existing.remote !== remoteCartRevision) existing.again = true;
+                return existing.promise;
+            }
             const job = {again:false};
             job.promise = (async () => {
-                do { job.again = false; await loadCart(); }
+                do {
+                    job.again = false;
+                    job.local = window.OrderCartSync.revision;
+                    job.remote = remoteCartRevision;
+                    await loadCart();
+                }
                 while (job.again && state.currentDate === date && !document.hidden);
             })().finally(() => cartFlights.delete(date));
             cartFlights.set(date,job);
@@ -1010,10 +1026,19 @@
         let historyFlight = null;
         let historyRevision = 0;
         let historyLoadedAt = 0;
+        let historyRefreshScheduled = false;
+        function scheduleHistoryRefresh() {
+            if (historyRefreshScheduled) return;
+            historyRefreshScheduled = true;
+            runAfterFirstPaint(() => {
+                historyRefreshScheduled = false;
+                return fetchOrderPredictions();
+            }, 300);
+        }
         function invalidatePurchaseHistory() {
             historyRevision++;
             historyLoadedAt = 0;
-            runAfterFirstPaint(fetchOrderPredictions, 300);
+            scheduleHistoryRefresh();
         }
         async function readAllHistory(makeQuery) {
             const rows = [];
@@ -1045,23 +1070,22 @@
             const lastDates = {};
             const cartDates = new Set();
             const legacyDates = new Set();
-            const cartKeys = new Set();
+            const weekdays = new Map();
             const historyKeys = new Set();
 
-            const addHistory = (productId, date, qty, preferExisting = false) => {
+            const addHistory = (productId, date, qty) => {
                 const pid = parseInt(productId);
                 const value = parseFloat(qty);
                 if (!pid || !date || !Number.isFinite(value) || value <= 0) return;
                 const key = `${date}:${pid}`;
-                if (preferExisting && cartKeys.has(key)) return;
                 if (historyKeys.has(key)) return;
                 historyKeys.add(key);
-                if (!preferExisting) cartKeys.add(key);
                 if (date <= today && (!lastDates[pid] || date > lastDates[pid])) lastDates[pid] = date;
                 // Today's purchases count for the badge, but not for forecasting today.
                 if (date >= requestedDate) return;
                 if (!history[pid]) history[pid] = [];
-                history[pid].push({ date, qty: value, weekday: parseDateOnly(date).getDay() });
+                if (!weekdays.has(date)) weekdays.set(date, parseDateOnly(date).getDay());
+                history[pid].push({ date, qty: value, weekday: weekdays.get(date) });
             };
 
             try {
@@ -1081,7 +1105,7 @@
 
                 (cartRows || []).forEach(row => {
                     cartDates.add(row.order_date);
-                    addHistory(row.product_id, row.order_date, row.quantity, false);
+                    addHistory(row.product_id, row.order_date, row.quantity);
                 });
 
                 (legacyRows || []).forEach(row => {
@@ -1095,7 +1119,7 @@
                     items.forEach(item => {
                         const pid = item.id || item.product_id;
                         const qty = item.qty || item.quantity;
-                        addHistory(pid, date, qty, true);
+                        addHistory(pid, date, qty);
                     });
                 });
 
@@ -1134,7 +1158,7 @@
                 });
 
                 if (state.currentDate !== requestedDate || revision !== historyRevision) {
-                    runAfterFirstPaint(fetchOrderPredictions,300);
+                    scheduleHistoryRefresh();
                     return;
                 }
                 // 历史提示只使用云端查询结果；本地缓存、未同步编辑均不参与计算。
@@ -1161,10 +1185,23 @@
                 </div>`;
         }
 
-        function applyPredictionHintsToDOM() {
-            document.querySelectorAll('.product-card').forEach(card => {
+        let indexedProducts, productsById;
+        function productIndexById() {
+            if (indexedProducts !== state.products) {
+                productsById = new Map(state.products.map(product => [String(product.id), product]));
+                indexedProducts = state.products;
+            }
+            return productsById;
+        }
+
+        function applyPredictionHintsToDOM(targetId) {
+            const index = productIndexById();
+            const cards = targetId === undefined
+                ? document.querySelectorAll('.product-card')
+                : document.querySelectorAll(`.product-card[data-id="${targetId}"]`);
+            cards.forEach(card => {
                 const id = parseInt(card.dataset.id);
-                const product = state.products.find(p => p.id === id);
+                const product = index.get(String(id));
                 const prediction = state.predictions[id];
                 const hasQty = !!state.orders[id]?.qty;
                 const oldHint = card.querySelector('.prediction-hint');
@@ -1201,11 +1238,14 @@
                             .gte('order_date', cutoffDate)
                     ]);
 
-                    state.hasDataDates.clear();
-                    (ordersResult.data || []).forEach(item => state.hasDataDates.add(getLocalDateFromIso(item.created_at)));
+                    const dates = new Set();
+                    (ordersResult.data || []).forEach(item => dates.add(getLocalDateFromIso(item.created_at)));
                     (cartResult.data || []).forEach(item => {
-                        if (item.order_date) state.hasDataDates.add(item.order_date);
+                        if (item.order_date) dates.add(item.order_date);
                     });
+                    if (dates.size !== state.hasDataDates.size || [...dates].some(date => !state.hasDataDates.has(date))) {
+                        state.hasDataDates = dates;
+                    }
                     state.historyDatesLoadedAt = Date.now();
                 } catch (e) {
                     console.error('Failed to fetch history dates', e);
@@ -1218,7 +1258,7 @@
 
         async function checkTodayLock() { }
 
-        function saveCartEdit(id, qty, purchased, mode = 'quantity') {
+        function saveCartEdit(id, qty, purchased, mode = 'quantity', deferRefresh = false) {
             const current = state.orders[id];
             if (current && current.qty === qty && current.purchased === purchased) return true;
             try {
@@ -1230,8 +1270,10 @@
             }
             if (qty > 0) state.orders[id] = {qty, purchased};
             else delete state.orders[id];
-            writeCache(`${CACHE_KEYS.cart}:${state.currentDate}`, state.orders);
-            updateLocalQty(id, qty);
+            if (!deferRefresh) {
+                writeCache(`${CACHE_KEYS.cart}:${state.currentDate}`, state.orders);
+                updateLocalQty(id, qty);
+            }
             return true;
         }
         window.updateQty = (id, change) => {
@@ -1247,21 +1289,22 @@
             if (input && document.activeElement !== input) input.value = qty || '';
             const hint = document.querySelector(`.product-card[data-id="${id}"] .prediction-hint`);
             if (hint) hint.remove();
-            if (qty <= 0) applyPredictionHintsToDOM();
+            if (qty <= 0) applyPredictionHintsToDOM(id);
         }
-        window.togglePurchased = (id, checked) => {
+        window.togglePurchased = (id, checked) => setPurchased(id, checked);
+        function setPurchased(id, checked, batchItem) {
             const current = state.orders[id];
             if (!current) return;
-            if (!saveCartEdit(id, current.qty, checked, 'purchase')) {
+            if (!saveCartEdit(id, current.qty, checked, 'purchase', Boolean(batchItem))) {
                 const checkbox = document.getElementById(`check-${id}`);
                 if (checkbox) checkbox.checked = current.purchased;
                 return false;
             }
             document.getElementById(`check-${id}`)?.closest('.agg-item')?.classList.toggle('checked',checked);
-            const item = state.cartItems.find(item => item.id === id);
+            const item = batchItem || state.cartItems.find(item => item.id === id);
             if (item) item.is_purchased = checked;
             return true;
-        };
+        }
         window.deleteCartItem = (id) => {
             if (!confirm('确定要删除此项吗？')) return;
             if (!saveCartEdit(id,0,false)) return;
@@ -1273,8 +1316,7 @@
             return [...new Set(state.products.map(p => p.location))].filter(l => l && l.trim());
         }
 
-        function getAllLocations() {
-            const dynamicLocs = getDynamicLocations();
+        function getAllLocations(dynamicLocs = getDynamicLocations()) {
             const customCategories = JSON.parse(localStorage.getItem('jlhcdh_custom_categories') || '[]');
             return [...new Set([...dynamicLocs, ...customCategories])].sort((a, b) => a.localeCompare(b, 'zh'));
         }
@@ -1404,8 +1446,11 @@
         };
 
         function renderCategoryManager() {
-            const dynamicLocs = getDynamicLocations();
-            const allLocs = getAllLocations();
+            const counts = new Map();
+            for (const { location } of state.products) {
+                if (location && location.trim()) counts.set(location, (counts.get(location) || 0) + 1);
+            }
+            const allLocs = getAllLocations(counts.keys());
 
             const listEl = document.getElementById('categoryList');
             if (allLocs.length === 0) {
@@ -1413,8 +1458,7 @@
                 return;
             }
             listEl.innerHTML = allLocs.map(loc => {
-                const isUsed = dynamicLocs.includes(loc);
-                const count = isUsed ? state.products.filter(p => p.location === loc).length : 0;
+                const count = counts.get(loc) || 0;
 
                 return `
                 <div style="display: flex; align-items: center; justify-content: space-between; background: var(--glass-bg); padding: 12px; border-radius: var(--radius-md); border: 1px solid var(--glass-border);">
@@ -1898,9 +1942,9 @@
         };
 
         async function fetchDayData() {
-            const productsById = new Map(state.products.map(product => [String(product.id),product]));
+            const index = productIndexById();
             state.cartItems = Object.entries(state.orders).map(([id, info]) => {
-                const p = productsById.get(id);
+                const p = index.get(id);
                 return p ? { ...p, qty: info.qty, is_purchased: info.purchased } : null;
             }).filter(x => x);
             renderSummary();
@@ -2038,6 +2082,14 @@
                     requestAnimationFrame(() => list.id === 'summaryList' ? fetchDayData() : list.id === 'adminTableBody' ? renderAdminTable() : renderProducts());
                 });
             }
+            if (!list.orderSnapshot) {
+                const snapshot = { observer: new MutationObserver(() => { snapshot.html = null; }) };
+                snapshot.observer.observe(list, { subtree: true, childList: true, attributes: true, characterData: true });
+                list.orderSnapshot = snapshot;
+            }
+            const snapshot = list.orderSnapshot;
+            if (!list.dataset.deferredSync && snapshot.html === html && !snapshot.observer.takeRecords().length) return;
+            snapshot.html = null;
             const template = document.createElement('template');
             template.innerHTML = html;
             const previous = new Map(Array.from(list.children, card => [card.dataset.id, card]));
@@ -2051,14 +2103,13 @@
                 wanted.add(id);
                 let card = previous.get(id);
                 // Selection/checked appearance can update without replacing focused controls.
-                if (card) card.className = next.className;
                 if (!card) card = next;
-                else if (!card.isEqualNode(next) && !protectedRow(card)) {
-                    // Patch in place so the card remains a stable scroll anchor.
-                    card.className = next.className;
-                    card.innerHTML = next.innerHTML;
-                } else if (!card.isEqualNode(next)) {
-                    list.dataset.deferredSync = 'true';
+                else {
+                    if (card.className !== next.className) card.className = next.className;
+                    if (!card.isEqualNode(next)) {
+                        if (protectedRow(card)) list.dataset.deferredSync = 'true';
+                        else card.innerHTML = next.innerHTML;
+                    }
                 }
                 if (card !== cursor) {
                     if (protectedRow(card)) list.dataset.deferredSync = 'true';
@@ -2072,6 +2123,8 @@
                     else card.remove();
                 }
             }
+            snapshot.observer.takeRecords();
+            if (!list.dataset.deferredSync) snapshot.html = html;
         }
 
         let renderedProductFilter = '';
@@ -2132,10 +2185,14 @@
                 });
             }
 
+            const today = getLocalBusinessDate();
+            const historyLabels = new Map();
             const html = f.map(p => {
                 const qty = state.orders[p.id]?.qty || '';
                 const tagsHtml = (p.tags || []).map(t => `<span class="tag-badge">${t}</span>`).join('');
-                const historyLabel = getHistoryLabel(state.cloudPurchaseDates[p.id]);
+                const lastDate = state.cloudPurchaseDates[p.id];
+                if (!historyLabels.has(lastDate)) historyLabels.set(lastDate, getHistoryLabel(lastDate, today));
+                const historyLabel = historyLabels.get(lastDate);
                 const historyBadgeHtml = historyLabel ? `<span class="history-badge">${iconSvg('history')} ${historyLabel}</span>` : '';
                 const prediction = state.predictions[p.id];
                 const predictionHtml = prediction && !qty ? getPredictionHintHtml(p, prediction) : '';
@@ -2181,6 +2238,20 @@
 
 
 
+        const renderedCartFlights = new WeakSet();
+        async function refreshRemoteCart() {
+            const date = state.currentDate;
+            const flight = fetchCart();
+            // Each notification must invalidate the read, but only one handler
+            // should rebuild the lists after the shared catch-up request.
+            if (renderedCartFlights.has(flight)) return flight;
+            renderedCartFlights.add(flight);
+            await flight;
+            if (date !== state.currentDate) return;
+            renderProducts();
+            if (document.getElementById('ordersPage').classList.contains('active')) fetchDayData();
+        }
+
         function setupRealtime() {
             setGlobalSyncStatus('connecting');
 
@@ -2208,7 +2279,7 @@
 
                 remoteCartRevision++;
                 invalidatePurchaseHistory();
-                if (!changedDate) { await fetchCart(); renderProducts(); if (document.getElementById('ordersPage').classList.contains('active')) fetchDayData(); return; }
+                if (!changedDate) return refreshRemoteCart();
                 if (window.OrderCartSync.has(changedDate,changedProductId)) return;
 
                 // 只有当变化的日期匹配当前选择的日期时，才处理
@@ -2253,11 +2324,7 @@
                         updateFooter();
                     } else {
                         // INSERT 或 DELETE 需要重新加载
-                        await fetchCart();
-                        renderProducts();
-                        if (document.getElementById('ordersPage').classList.contains('active')) {
-                            fetchDayData();
-                        }
+                        await refreshRemoteCart();
                     }
                 }
 
@@ -2290,6 +2357,7 @@
                     if (productIndex > -1) {
                         // 保留本地拼音索引；购买日期独立取自云端历史查询。
                         const oldPinyin = state.products[productIndex].pinyin;
+                        indexedProducts = null;
                         state.products[productIndex] = {
                             ...payload.new,
                             pinyin: oldPinyin || (window.pinyinPro ? window.pinyinPro.pinyin(payload.new.name, { pattern: 'first', toneType: 'none' }).replace(/\s/g, '') : '')
@@ -2504,10 +2572,14 @@
         }
 
         // 刷新日历标记的辅助函数
+        function redrawCalendarIfChanged(instance) {
+            if (instance && calendarDates.get(instance) !== state.hasDataDates) instance.redraw();
+        }
+
         async function refreshCalendarMarkers(force = false) {
             await fetchHistoryDates(force);
-            if (state.fpIndex) state.fpIndex.redraw();
-            if (state.fpOrders) state.fpOrders.redraw();
+            redrawCalendarIfChanged(state.fpIndex);
+            redrawCalendarIfChanged(state.fpOrders);
             // 在状态栏旁边显示一个小提示
             const statusEl = document.getElementById('syncStatus');
             if (statusEl) {
@@ -2517,14 +2589,13 @@
         }
 
         function getLocalBusinessDate() {
-            const parts = new Intl.DateTimeFormat('en', {timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date());
+            const parts = businessDateFormat.formatToParts(new Date());
             const value = type => parts.find(part => part.type === type).value;
             return `${value('year')}-${value('month')}-${value('day')}`;
         }
 
-        function getHistoryLabel(lastDateStr) {
+        function getHistoryLabel(lastDateStr, todayStr = getLocalBusinessDate()) {
             if (!/^\d{4}-\d{2}-\d{2}$/.test(lastDateStr || '')) return '';
-            const todayStr = getLocalBusinessDate();
             const dayNumber = value => {
                 const [year,month,day] = value.split('-').map(Number);
                 const time = Date.UTC(year,month-1,day);
@@ -2571,8 +2642,13 @@
             if (!items.length) return showToast('没有需要更改的项目');
             let saved = 0;
             for (const item of items) {
-                if (!window.togglePurchased(item.id,checked)) break;
+                if (!setPurchased(item.id, checked, item)) break;
                 saved++;
+            }
+            // Each successful enqueue is already durable, even on partial failure.
+            if (saved) {
+                writeCache(`${CACHE_KEYS.cart}:${state.currentDate}`, state.orders);
+                updateFooter();
             }
             renderSummary();
             showToast(`已在本机保存 ${saved}/${items.length} 项，后台同步`);

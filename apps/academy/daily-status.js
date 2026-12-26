@@ -3,11 +3,13 @@ window.AcademyDailyStatus = (() => {
   const CACHE = 'academy-daily-status-v1';
   const DAYS = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
   const Auth = window.AcademyAuth;
+  const dateFormat = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' });
+  const painted = new WeakMap();
   let data = normalize(null), channel, timer, pending;
   let draft = null;
   const escape = (text) => String(text ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   function day(now = new Date()) {
-    const date = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
+    const date = dateFormat.format(now);
     const weekday = new Date(`${date}T12:00:00+08:00`).getUTCDay();
     return { date, index: (weekday + 6) % 7 };
   }
@@ -26,8 +28,12 @@ window.AcademyDailyStatus = (() => {
     const host = document.getElementById('home-daily-status');
     if (!host || !Auth.session) return;
     const status = current();
+    const label = status.temporary ? '今日安排' : `${DAYS[status.index]}固定安排`;
+    const previous = painted.get(host);
+    if (previous?.label === label && previous.text === status.text) return;
+    painted.set(host, { label, text: status.text });
     host.hidden = !status.text;
-    host.innerHTML = `<span class="ao-notice__icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 11v5"/><path d="M12 8h.01"/></svg></span><div class="ao-notice__content"><span class="ao-notice__label">${status.temporary ? '今日安排' : `${DAYS[status.index]}固定安排`}</span><p class="ao-notice__body">${escape(status.text)}</p></div>`;
+    host.innerHTML = `<span class="ao-notice__icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 11v5"/><path d="M12 8h.01"/></svg></span><div class="ao-notice__content"><span class="ao-notice__label">${label}</span><p class="ao-notice__body">${escape(status.text)}</p></div>`;
   }
   async function pull() {
     if (pending) return pending;

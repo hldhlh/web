@@ -3,6 +3,14 @@
   const catalogIndexes = new WeakMap();
   const Auth = window.AcademyAuth;
   const Gate = window.AcademyGate;
+  const { loadAsset, loadSecurity } = Gate;
+  function showGate() {
+    stopArticleCompletion?.();
+    window.attachAcademyVideoRecovery?.(null);
+    Presence.stop();
+    setTop("Auto Office", false);
+    Gate.show();
+  }
 
   const LETTERS = "ABCDEFGH";
 
@@ -16,7 +24,7 @@
   const state = {
     route: { name: "home" },
     theme: localStorage.getItem("app-theme") || "light",
-    progress: loadProgress(),
+    progress: defaults(),
     exam: null,
     video: null,
     game: null,
@@ -28,45 +36,10 @@
   const OPS_TABS = ["layout", "lessons", "exams", "notices", "tasks", "status", "staff", "security"];
   const NAVIGATION_STATE_KEY = "academyNavigation";
   let contentRevision = 0;
+  let appliedContentJSON = null;
+  let homeTasks;
 
   const view = () => document.getElementById("view");
-  const assets = JSON.parse(document.getElementById("app-assets")?.textContent || "{}");
-  const assetLoads = new Map();
-
-  function loadAsset(name) {
-    if (assetLoads.has(name)) return assetLoads.get(name);
-    const url = assets[name];
-    const stylesheet = new URL(url, location.href).pathname.endsWith(".css");
-    const node = document.createElement(stylesheet ? "link" : "script");
-    if (stylesheet) {
-      node.rel = "stylesheet";
-      node.href = url;
-    } else {
-      node.src = url;
-    }
-    const loaded = new Promise((resolve, reject) => {
-      node.onload = resolve;
-      node.onerror = () => {
-        node.remove();
-        assetLoads.delete(name);
-        reject(new Error("组件加载失败，请重试。"));
-      };
-    });
-    assetLoads.set(name, loaded);
-    if (name === "adminStyles") document.getElementById("academy-core-styles").before(node);
-    else document.head.append(node);
-    return loaded;
-  }
-
-  function loadSecurity() {
-    return Promise.all([
-      loadAsset("securityStyles"),
-      loadAsset("securityInsights"),
-      loadAsset("securityUI")
-    ]);
-  }
-
-
   // Fixed controls follow the visible viewport when browser zoom or UI shifts it.
   function syncVisibleViewport() {
     const viewport = window.visualViewport;
@@ -106,17 +79,29 @@
   const glowApp = document.querySelector(".app");
   if (glowApp && window.ResizeObserver) new ResizeObserver(scheduleBackgroundGlow).observe(glowApp);
   if (view()) {
-    new MutationObserver(scheduleBackgroundGlow).observe(view(), { childList: true, subtree: true });
+    // Only the workbench progress ring depends on changes inside the page.
+    new MutationObserver(records => {
+      if (state.route.name === "home" || records.some(record => record.target === view())) {
+        scheduleBackgroundGlow();
+      }
+    }).observe(view(), { childList: true, subtree: true });
   }
   scheduleBackgroundGlow();
 
   let backgroundRenderTimer = 0;
+  let pendingFullRefresh = false;
+  let homeRenderedAt;
   let lastScrollAt = 0;
   window.addEventListener("scroll", () => { lastScrollAt = Date.now(); }, { passive: true, capture: true });
-  function refreshBackgroundView() {
+  function refreshBackgroundView(scheduleOnly = false) {
     clearTimeout(backgroundRenderTimer);
+    // A later schedule event must not cancel an already queued progress update.
+    if (!scheduleOnly) pendingFullRefresh = true;
     const route = JSON.stringify(state.route);
     const flush = () => {
+      backgroundRenderTimer = 0;
+      const fullRefresh = pendingFullRefresh;
+      pendingFullRefresh = false;
       if (JSON.stringify(state.route) !== route || !Auth.session) return;
       // Never replace an active editor, player, exam or subprogram during sync.
       const ops = state.route.name === "ops" ? currentOpsRoute() : null;
@@ -126,17 +111,27 @@
         return;
       }
       if (Date.now() - lastScrollAt < 200 || view()?.contains(document.activeElement) && document.activeElement.matches("input,textarea,select,[contenteditable=true]")) {
+        pendingFullRefresh = fullRefresh;
         backgroundRenderTimer = setTimeout(flush, 250);
         return;
       }
       if (ops?.section === "staff") {
         const content = view().querySelector(".ops-content");
-        if (content) window.AcademyStableView.html(content, renderOpsStaff());
+        if (content) renderOpsStaff(true, content);
         return;
       }
       const query = document.getElementById("course-search-input")?.value;
       if (state.route.name === 'home') {
-        preserveTaskPosition(view(), () => render());
+        if (!fullRefresh && homeRenderedAt) {
+          const now = new Date();
+          const rest = view().querySelector("[data-next-rest]");
+          if (rest && now.toDateString() === homeRenderedAt.toDateString() && now.getHours() === homeRenderedAt.getHours()) {
+            const label = ScheduleStatus.nextRestLabel(Auth.session.id, now);
+            if (rest.textContent !== label) preserveTaskPosition(view(), () => { rest.textContent = label; });
+            return;
+          }
+        }
+        preserveTaskPosition(view(), () => render(true));
         return;
       }
       window.AcademyStableView.preserveScroll(view(), () => {
@@ -197,11 +192,15 @@
   }
 
   function taskBoardEntries(lessons = DATA.lessons, exams = DATA.exams) {
+    const trackTitles = new Map();
+    for (const track of DATA.tracks) {
+      if (!trackTitles.has(track.id)) trackTitles.set(track.id, track.title);
+    }
     return [
       ...lessons.map((item) => ({ kind: "lesson", id: item.id, title: item.title })),
       ...exams.map((item) => ({ kind: "exam", id: item.id, title: item.title })),
       ...(DATA.courseGroups || []).map(group => ({ kind: "lesson-group", id: group.id, title: group.name })),
-      ...Array.from(new Set(exams.map(exam => exam.track).filter(Boolean))).map(id => ({ kind: "exam-group", id, title: DATA.tracks.find(track => track.id === id)?.title || id }))
+      ...Array.from(new Set(exams.map(exam => exam.track).filter(Boolean))).map(id => ({ kind: "exam-group", id, title: trackTitles.get(id) || id }))
     ];
   }
 
@@ -248,9 +247,9 @@
     };
   }
 
-  function taskItemProgress(items, completed, expand = expandTaskItems) {
-    const done = (items || []).filter(item => {
-      const entries = expand([item]).filter(entry => entry.kind === "exam" ? examById(entry.id) : lessonById(entry.id));
+  function taskItemProgress(items, completed, expand = expandTaskItems, prepared) {
+    const done = (items || []).filter((item, index) => {
+      const entries = prepared?.[index].expanded ?? expand([item]).filter(entry => entry.kind === "exam" ? examById(entry.id) : lessonById(entry.id));
       return entries.length > 0 && entries.every(completed);
     }).length;
     return { done, total: (items || []).length };
@@ -259,18 +258,19 @@
   function taskEntryLabel(kind) { return ({ lesson: "课程", exam: "考试", "lesson-group": "课程分组", "exam-group": "考试分组" })[kind] || "课程"; }
 
   function defaultTaskBoard(lessons = DATA.lessons, exams = DATA.exams) {
-    const trackIds = [];
-    [...lessons, ...exams].forEach((item) => {
-      if (item?.track && !trackIds.includes(item.track)) trackIds.push(item.track);
-    });
+    const byTrack = new Map();
+    for (const [kind, entries] of [["lesson", lessons], ["exam", exams]]) {
+      for (const item of entries) {
+        if (!item?.track) continue;
+        if (!byTrack.has(item.track)) byTrack.set(item.track, []);
+        byTrack.get(item.track).push({ kind, id: item.id });
+      }
+    }
     const trackNames = Object.fromEntries(DATA.tracks.map((track) => [track.id, track.title]));
-    const stages = trackIds.map((track, index) => ({
+    const stages = Array.from(byTrack, ([track, items], index) => ({
       id: coerceId("task-stage", track),
       title: coerceString(trackNames[track], `任务 ${index + 1}`),
-      items: [
-        ...lessons.filter((item) => item.track === track).map((item) => ({ kind: "lesson", id: item.id })),
-        ...exams.filter((item) => item.track === track).map((item) => ({ kind: "exam", id: item.id }))
-      ]
+      items
     }));
     return {
       title: "任务面板",
@@ -279,9 +279,10 @@
   }
 
   function normalizeTaskBoard(raw, lessons = DATA.lessons, exams = DATA.exams) {
-    const fallback = defaultTaskBoard(lessons, exams);
-    const source = raw && Array.isArray(raw.stages) && raw.stages.length ? raw : fallback;
-    const validEntries = new Set(taskBoardEntries(lessons, exams).map((item) => taskBoardEntryKey(item.kind, item.id)));
+    const source = Array.isArray(raw?.stages) && raw.stages.length ? raw : defaultTaskBoard(lessons, exams);
+    const validEntries = new Set();
+    for (const lesson of lessons) validEntries.add(taskBoardEntryKey("lesson", lesson.id));
+    for (const exam of exams) validEntries.add(taskBoardEntryKey("exam", exam.id));
     const stages = source.stages.map((stage, index) => {
       const used = new Set();
       const items = (Array.isArray(stage?.items) ? stage.items : []).map((item) => ({
@@ -304,7 +305,7 @@
     return {
       staffGroups: normalizeStaffGroups(source.staffGroups),
       title: coerceString(source.title, "任务面板"),
-      stages: stages.length ? stages : fallback.stages
+      stages
     };
   }
 
@@ -579,27 +580,35 @@
     return { mode, userIds };
   }
 
-  function noticeVisibleTo(notice, user = Auth.session) {
+  function noticeVisibleTo(notice, user = Auth.session, selectedIds) {
     if (!user || user.access === "blocked") return false;
-    const audience = normalizeNoticeAudience(notice?.audience);
+    const mode = notice?.audience?.mode;
+    if (mode === "all") return true;
+    if (mode === "staff") return user.role !== "manager";
+    if (mode === "manager") return user.role === "manager";
+    // Staff task stages already have normalized audiences from normalizeTaskBoard.
+    const audience = selectedIds ? notice.audience : normalizeNoticeAudience(notice?.audience);
     if (audience.mode === "all") return true;
-    if (audience.mode === "staff") return user.role !== "manager";
-    if (audience.mode === "manager") return user.role === "manager";
     if (audience.mode === "group") {
       const group = staffGroupFor(user.id);
       return Boolean(audience.department || audience.employment) && (!audience.department || (group.departments || [group.department]).includes(audience.department)) && (!audience.employment || group.employment === audience.employment);
     }
-    if (audience.mode === "recipients") return audience.userIds.includes(user.id) || audience.departments.some(id => (staffGroupFor(user.id).departments || [staffGroupFor(user.id).department]).includes(id));
-    return audience.userIds.includes(user.id);
+    const selected = selectedIds ? selectedIds.has(user.id) : audience.userIds.includes(user.id);
+    if (audience.mode !== "recipients" || selected) return selected;
+    const group = staffGroupFor(user.id);
+    const departments = group.departments || [group.department];
+    return audience.departments.some(id => departments.includes(id));
   }
 
-  function noticeAudienceLabel(notice) {
+  function noticeAudienceLabel(notice, members) {
     const audience = normalizeNoticeAudience(notice?.audience);
     if (audience.mode === "all") return "全体成员";
     if (audience.mode === "staff") return "普通员工";
     if (audience.mode === "manager") return "店长";
-    const names = Auth.list()
-      .filter((user) => audience.userIds.includes(user.id))
+    if (!audience.userIds.length) return "指定成员";
+    const selected = new Set(audience.userIds);
+    const names = (members || Auth.list())
+      .filter((user) => selected.has(user.id))
       .map((user) => user.name);
     return names.length ? names.join("、") : "指定成员";
   }
@@ -710,6 +719,8 @@
   }
 
   function saveOpsStore() {
+    appliedContentJSON = null;
+    homeTasks = null;
     const payload = {
       rev: contentRevision,
       updatedAt: Date.now(),
@@ -753,7 +764,18 @@
     return `${Auth.session?.id || "anonymous"}:${route.mode}:${route.id || "new"}`;
   }
 
+  let pendingLessonDraft;
+  let lessonDraftTimer;
+
+  function flushLessonDraft() {
+    clearTimeout(lessonDraftTimer);
+    if (!pendingLessonDraft) return;
+    try { sessionStorage.setItem(OPS_LESSON_DRAFT_KEY, JSON.stringify(pendingLessonDraft)); } catch (_) { }
+    pendingLessonDraft = null;
+  }
+
   function loadLessonDraft() {
+    flushLessonDraft();
     const identity = lessonDraftIdentity();
     if (!identity) return null;
     try {
@@ -764,11 +786,11 @@
     }
   }
 
-  function saveLessonDraft() {
+  function saveLessonDraft(blocks, deferWrite = false) {
     const identity = lessonDraftIdentity();
     const form = document.getElementById("ops-editor");
     if (!identity || !form?.classList.contains("lesson-editor")) return;
-    const blocks = collectLessonBlocksFromBuilder();
+    blocks ??= collectLessonBlocksFromBuilder();
     const scenes = parseLessonScenes(document.getElementById("ops-lesson-scenes")?.value);
     if (blocks === null || scenes === null) return;
     const data = {
@@ -789,10 +811,14 @@
       blocks,
       scenes
     };
-    try { sessionStorage.setItem(OPS_LESSON_DRAFT_KEY, JSON.stringify({ identity, data })); } catch (_) { }
+    if (deferWrite && !pendingLessonDraft) lessonDraftTimer = setTimeout(flushLessonDraft, 120);
+    pendingLessonDraft = { identity, data };
+    if (!deferWrite) flushLessonDraft();
   }
 
   function clearLessonDraft() {
+    clearTimeout(lessonDraftTimer);
+    pendingLessonDraft = null;
     try { sessionStorage.removeItem(OPS_LESSON_DRAFT_KEY); } catch (_) { }
   }
 
@@ -893,20 +919,24 @@
       if (!next) return false;
       this.rev = ts || Date.now();
       const normalized = normalizeProgress(next);
-      const changed = JSON.stringify({ ...normalized, lastSeenAt: 0 }) !== JSON.stringify({ ...state.progress, lastSeenAt: 0 });
+      // Presence ticks only affect the duration displayed in the staff list.
+      // Keep the complete progress snapshot even when no view needs a redraw.
+      const showDuration = state.route?.name === "ops" && currentOpsRoute().section === "staff";
+      const visibleProgress = progress => JSON.stringify({
+        ...progress, lastSeenAt: 0,
+        onlineSeconds: showDuration ? progress.onlineSeconds : 0,
+        minutes: showDuration ? progress.minutes : 0
+      });
+      const changed = visibleProgress(normalized) !== visibleProgress(state.progress);
       state.progress = normalized;
-      this.base = JSON.parse(JSON.stringify(state.progress));
-      try { localStorage.setItem(`academy-progress-cache-${Auth.session?.id}`, JSON.stringify(state.progress)); } catch (_) { }
+      const snapshot = JSON.stringify(normalized);
+      this.base = JSON.parse(snapshot);
+      try { localStorage.setItem(`academy-progress-cache-${Auth.session?.id}`, snapshot); } catch (_) { }
       return changed;
     },
     ingestStaff(row) {
       if (!row?.user_id || row.user_id.startsWith("doc:")) return;
-      const progress = normalizeProgress(row.payload);
-      StaffProgress.rows.set(row.user_id, {
-        progress,
-        lastSeenAt: Number(progress.lastSeenAt) || Number(row.ts) || 0,
-        available: true
-      });
+      if (!StaffProgress.apply(row)) return;
       if (state.route?.name === "ops" && currentOpsRoute().section === "staff") refreshBackgroundView();
     },
     refreshView() {
@@ -939,10 +969,10 @@
         ? this.progressGate : (this.progressGate = { account: id, ready: false, event: null });
       gate.ready = false;
       const writeRevision = this.writeRevision;
-      const pending = await window.AcademyStore.reliable.status();
+      const pending = await window.AcademyStore.reliable.hasPendingProgress(id);
       if (Auth.session?.id !== id || this.progressGate !== gate) return false;
       // A local edit made while IndexedDB was being read must retain priority.
-      this.pending = this.writeRevision !== writeRevision || pending.entries.some(op => op.path === `progress:${id}`);
+      this.pending = this.writeRevision !== writeRevision || pending;
       gate.ready = true;
       const deferred = gate.event;
       gate.event = null;
@@ -1122,14 +1152,17 @@
       taskBoard: { ...DATA.taskBoard, staffGroups: {} }
       };
     },
-    apply(payload) {
+    apply(payload, serialized = JSON.stringify(payload)) {
       const editing = state.route?.name === "ops" && (["add", "edit"].includes(currentOpsRoute().mode) || ["tasks", "status", "layout"].includes(currentOpsRoute().section));
       if (editing && !(currentOpsRoute().section === "layout" && !this.base)) return false;
-      if (!this.base && payload) this.base = JSON.parse(JSON.stringify(payload));
+      if (!this.base && payload) this.base = JSON.parse(serialized);
       const source = payload?.data && typeof payload.data === "object" ? payload.data : payload;
       if (!source || !Array.isArray(source.lessons) || !Array.isArray(source.exams)) return false;
       const rev = Number(payload?.rev || source.rev) || 0;
       if (rev && rev < contentRevision) return false;
+      // Equal revisions can contain different offline edits. Only skip an
+      // identical delivery while the applied model has had no local writes.
+      if (serialized === appliedContentJSON) return false;
       const courseGroups = normalizeCourseGroups(source.courseGroups);
       const normalized = stripUnrelatedCurriculum({
         courseGroups,
@@ -1149,7 +1182,8 @@
       DATA.taskBoard = normalizeTaskBoard(normalized.taskBoard, DATA.lessons, DATA.exams);
       contentRevision = rev || Date.now();
       saveOpsStore();
-      this.base = JSON.parse(JSON.stringify(payload));
+      this.base = JSON.parse(serialized);
+      appliedContentJSON = serialized;
       const changed = before !== JSON.stringify([DATA.homeLayout, DATA.courseGroups, DATA.lessons, DATA.exams, DATA.notices, DATA.taskBoard, DATA.staffDirectory]);
       if (!changed) return false;
       // Sync updates the data model, not an active lesson/player, exam or embedded app.
@@ -1165,12 +1199,13 @@
     async pull() {
       if (this.pullPromise) { this.pullAgain = true; return this.pullPromise; }
       this.pullPromise = (async () => {
-        const payload = await window.AcademyStore.getJSON(this.path);
-        if (!payload) {
+        const snapshot = await window.AcademyStore.getSnapshot(this.path);
+        if (!snapshot) {
           if (Auth.isManager(Auth.session)) await this.publish();
           return false;
         }
-        return this.apply(payload);
+        if (snapshot === appliedContentJSON) return false;
+        return this.apply(JSON.parse(snapshot), snapshot);
       })();
       try {
         return await this.pullPromise;
@@ -1184,6 +1219,7 @@
       saveOpsStore();
       const payload = { rev: contentRevision, data: this.snapshot() };
       await window.AcademyStore.putJSON(this.path, payload, { base: this.base });
+      appliedContentJSON = null;
       this.base = JSON.parse(JSON.stringify(payload));
       if (this.channel) {
         this.channel.send({
@@ -1206,7 +1242,8 @@
           }
         });
       }
-      this.pull().catch(() => { });
+      // enterApp starts the initial read. Only a successful subscription
+      // needs a catch-up read for events missed during the handshake.
       if (!this.poll) this.poll = window.AcademyStore.poll(() => this.pull(), { interval: () => this.channel?.connected ? 60000 : 5000 });
       return this.channel;
     }
@@ -1238,7 +1275,7 @@
       if (next.rev && next.rev <= this.data.rev) return false;
       this.data = next;
       try { localStorage.setItem(this.cacheKey, JSON.stringify(next)); } catch (_) { }
-      if (refresh && Auth.session && state.route?.name === "home") refreshBackgroundView();
+      if (refresh && Auth.session && state.route?.name === "home") refreshBackgroundView(true);
       return true;
     },
     async pull() {
@@ -1277,7 +1314,6 @@
           }
         });
       }
-      this.pull().catch(() => { });
       if (!this.poll) this.poll = window.AcademyStore.poll(() => this.pull(), { interval: () => this.channel?.connected ? 60000 : 5000 });
       return this.channel;
     }
@@ -1334,41 +1370,90 @@
     rows: new Map(),
     loading: false,
     loadedAt: 0,
+    apply(row) {
+      const existing = this.rows.get(row.user_id);
+      const version = Number(row.ts) || 0;
+      if (version && existing?.version >= version) return false;
+      const progress = normalizeProgress(row.payload);
+      this.rows.set(row.user_id, {
+        progress, version,
+        lastSeenAt: Number(progress.lastSeenAt) || version,
+        available: true
+      });
+      return true;
+    },
     async load(force) {
       if (!Auth.isManager(Auth.session) || this.loading) return;
       if (!force && this.loadedAt && Date.now() - this.loadedAt < 30000) return;
       this.loading = true;
-      if (force) this.rows.clear();
       const people = Auth.list();
+      const sessionId = Auth.session.id;
+      const initial = new Map(this.rows);
+      const query = params => window.AcademyStore.restSelect(progressTable(), params);
+      const full = "user_id,payload,ts,updated_at";
+      const batchSize = 60;
+      const filterUsers = users => {
+        const ids = users.map(user => '"' + user.id.replaceAll('\\', '\\\\').replaceAll('"', '\\"') + '"');
+        return `in.(${ids.join(",")})`;
+      };
       try {
-        const rows = await window.AcademyStore.restSelect(progressTable(), {
-          user_id: "not.like.doc:*",
-          select: "user_id,payload,ts,updated_at"
-        });
-        const byId = new Map((Array.isArray(rows) ? rows : []).map((row) => [row.user_id, row]));
-        people.forEach((user) => {
-          if (user.id === Auth.session.id) return;
-          const row = byId.get(user.id);
-          if (!row) {
-            this.rows.set(user.id, { progress: defaults(), lastSeenAt: 0, available: false });
-            return;
-          }
-          const progress = normalizeProgress(row.payload);
-          this.rows.set(user.id, {
-            progress,
-            lastSeenAt: Number(progress.lastSeenAt) || Number(row.ts) || 0,
-            available: true
+        const members = people.filter(user => user.id !== sessionId);
+        const warm = members.some(user => initial.get(user.id)?.version);
+        const byId = new Map();
+        const limit = 500;
+        // Small rosters fit one bounded request. Exclude former employees and
+        // the manager, whose progress already comes from the current session.
+        const userFilter = members.length <= batchSize ? filterUsers(members) : "not.like.doc:*";
+        for (let offset = 0; members.length; offset += limit) {
+          const rows = await query({
+            user_id: userFilter, select: warm ? "user_id,ts" : full,
+            order: "user_id.asc", limit, offset
           });
-        });
+          for (const row of rows) byId.set(row.user_id, row);
+          if (rows.length < limit) break;
+        }
+        if (warm) {
+          const changed = members.filter(user => {
+            const row = byId.get(user.id);
+            return row && (!row.ts || Number(row.ts) !== initial.get(user.id)?.version);
+          });
+          let cursor = 0;
+          async function readChanged() {
+            while (cursor < changed.length) {
+              const batch = changed.slice(cursor, cursor + batchSize);
+              cursor += batchSize;
+              const fresh = await query({ user_id: filterUsers(batch), select: full });
+              for (const user of batch) byId.delete(user.id);
+              for (const row of fresh) byId.set(row.user_id, row);
+            }
+          }
+          await Promise.all(Array.from({ length: Math.min(4, Math.ceil(changed.length / batchSize)) }, readChanged));
+        }
+        if (Auth.session?.id !== sessionId || !Auth.isManager(Auth.session)) return;
+        for (const user of people) {
+          if (user.id === sessionId) continue;
+          const row = byId.get(user.id);
+          if (row && (!warm || Object.hasOwn(row, "payload"))) this.apply(row);
+          else if (!row && this.rows.get(user.id) === initial.get(user.id)) {
+            this.rows.set(user.id, { progress: defaults(), lastSeenAt: 0, available: false });
+          }
+        }
       } catch (_) {
-        people.forEach((user) => {
-          if (user.id === Auth.session.id) return;
-          if (!this.rows.has(user.id)) this.rows.set(user.id, { progress: defaults(), lastSeenAt: 0, available: false });
-        });
+        for (const user of people) {
+          if (user.id !== sessionId && !this.rows.has(user.id)) this.rows.set(user.id, { progress: defaults(), lastSeenAt: 0, available: false });
+        }
+      } finally {
+        this.loading = false;
+        this.loadedAt = Date.now();
+        if (state.route?.name === "ops" && currentOpsRoute().section === "staff" && view().querySelector(".ops-content")) {
+          const refresh = view().querySelector("[data-staff-refresh]");
+          if (refresh?.disabled) {
+            refresh.disabled = false;
+            refresh.textContent = "刷新";
+          }
+          refreshBackgroundView();
+        }
       }
-      this.loading = false;
-      this.loadedAt = Date.now();
-      if (state.route?.name === "ops" && currentOpsRoute().section === "staff") refreshBackgroundView();
     }
   };
 
@@ -1389,7 +1474,6 @@
     const y = `${yesterday.getFullYear()}-${String(yesterday.getMonth() + 1).padStart(2, "0")}-${String(yesterday.getDate()).padStart(2, "0")}`;
     state.progress.streak = state.progress.streakDate === y ? state.progress.streak + 1 : 1;
     state.progress.streakDate = day;
-    save();
   }
 
   // Content snapshots replace their arrays. The safety-course preset can
@@ -1482,33 +1566,56 @@
     return Boolean(message?.key && !state.progress.readMessages[message.key]);
   }
 
-  function markMessageRead(key) {
+  function recordMessageRead(key) {
     if (!key || state.progress.readMessages[key]) return false;
     state.progress.readMessages[key] = Date.now();
+    return true;
+  }
+
+  function markMessageRead(key) {
+    if (!recordMessageRead(key)) return false;
     save();
     updateNotificationButton();
     return true;
   }
 
-  function markPublishedContentRead(kind, item) {
+  function recordPublishedContentRead(kind, item) {
     if (item?.notify === false) return false;
-    return markMessageRead(contentMessageKey(kind, item?.id, item?.publishedAt || item?.createdAt));
+    return recordMessageRead(contentMessageKey(kind, item?.id, item?.publishedAt || item?.createdAt));
+  }
+
+  function markPublishedContentRead(kind, item) {
+    if (!recordPublishedContentRead(kind, item)) return;
+    save();
+    updateNotificationButton();
+  }
+
+  const notificationKeys = new WeakMap();
+
+  function notificationKey(kind, item, timestamp) {
+    const cached = notificationKeys.get(item);
+    if (cached && cached.kind === kind && cached.id === item.id && cached.timestamp === timestamp) {
+      return cached.key;
+    }
+    const key = contentMessageKey(kind, item.id, timestamp);
+    notificationKeys.set(item, { kind, id: item.id, timestamp, key });
+    return key;
   }
 
   function forEachNotification(visit) {
     for (const lesson of DATA.lessons) {
       if (Gate.canLesson(lesson) && lesson.notify !== false && lesson.publishedAt > 0) {
-        visit("lesson", lesson, contentMessageKey("lesson", lesson.id, lesson.publishedAt));
+        visit("lesson", lesson, notificationKey("lesson", lesson, lesson.publishedAt));
       }
     }
     for (const exam of DATA.exams) {
       if (Gate.canExam(exam) && exam.notify !== false && exam.publishedAt > 0) {
-        visit("exam", exam, contentMessageKey("exam", exam.id, exam.publishedAt));
+        visit("exam", exam, notificationKey("exam", exam, exam.publishedAt));
       }
     }
     for (const notice of DATA.notices || []) {
       if (notice.notify !== false && noticeVisibleTo(notice)) {
-        visit("notice", notice, contentMessageKey("notice", notice.id, notice.createdAt));
+        visit("notice", notice, notificationKey("notice", notice, notice.createdAt));
       }
     }
   }
@@ -1520,27 +1627,33 @@
     return count;
   }
 
-  function inbox() {
-    const pendingLessons = DATA.lessons.filter((item) => Gate.canLesson(item) && !isDone(item.id));
+  function workbenchInbox() {
+    const pendingLessons = DATA.lessons.filter((item) => Gate.canLesson(item) && !lessonCompletedForProgress(item, state.progress));
     const urgentLessons = pendingLessons.filter((item) => isUrgentTrack(item.track));
     const pendingExams = DATA.exams.filter((exam) => Gate.canExam(exam) && !examPassed(exam));
+    const unreadNotices = inbox(true);
+    return { pendingLessons, urgentLessons, pendingExams, unreadNotices };
+  }
+
+  function inbox(unreadOnly = false) {
     const notices = [];
     forEachNotification((kind, item, key) => {
+      if (unreadOnly && (!key || state.progress.readMessages[key])) return;
       if (kind === "lesson") {
         notices.push({
-          key, tone: "info", kicker: "新课程", title: item.title,
+          source: item, key, tone: "info", kicker: "新课程", title: item.title,
           detail: `${item.summary} · ${minutesLabel(item.minutes)}`,
           act: "open-lesson", id: item.id, createdAt: item.publishedAt
         });
       } else if (kind === "exam") {
         notices.push({
-          key, tone: "info", kicker: "新考试", title: item.title,
+          source: item, key, tone: "info", kicker: "新考试", title: item.title,
           detail: `${item.summary} · ${item.questions.length} 题`,
           act: "go", hash: `#/exam/${item.id}`, createdAt: item.publishedAt
         });
       } else {
         notices.push({
-          key, tone: item.tone === "urgent" ? "urgent" : "info",
+          source: item, key, tone: item.tone === "urgent" ? "urgent" : "info",
           kicker: coerceString(item.kicker, "运营通知"),
           title: coerceString(item.title, "新通知"),
           detail: coerceString(item.detail, "请尽快查看"),
@@ -1550,8 +1663,7 @@
       }
     });
     notices.sort((a, b) => b.createdAt - a.createdAt);
-    const unreadNotices = notices.filter(messageUnread);
-    return { pendingLessons, urgentLessons, pendingExams, notices, unreadNotices };
+    return notices;
   }
 
   function parseHash() {
@@ -1695,6 +1807,7 @@
 
   function truncateNoticeText(value, limit = 96) {
     const text = String(value || "").replace(/\s+/g, " ").trim();
+    if (text.length <= limit) return text;
     const chars = Array.from(text);
     if (chars.length <= limit) return text;
     return `${chars.slice(0, limit).join("").replace(/[，。；、,;\s]+$/u, "")}…`;
@@ -1702,6 +1815,7 @@
 
   function numberedNoticeItems(value) {
     const text = String(value || "").replace(/\s+/g, " ").trim();
+    if (!/^\d{1,2}[.、]/.test(text)) return [];
     const matches = Array.from(text.matchAll(/(?:^|\s)(\d{1,2})[.、]\s*([\s\S]*?)(?=(?:\s+\d{1,2}[.、]\s*)|$)/g));
     if (matches.length < 2 || (matches[0].index || 0) > 2) return [];
     return matches.map((match) => ({ number: match[1], text: match[2].trim() })).filter((item) => item.text);
@@ -1819,18 +1933,19 @@
     (scroller || window).scrollTo({left:x, top:y, behavior:'instant'});
   }
 
-  function renderHomeTaskRow(task) {
-
-                  const item = task.data;
-                  const isExam = task.kind === "exam";
-                  const locked = isExam ? !Gate.canExam(item) : !Gate.canLesson(item);
-                  const done = isExam ? bestScore(item.id) >= item.pass : isDone(item.id);
-                  const score = isExam ? bestScore(item.id) : -1;
-                  const action = locked ? "locked" : isExam ? "go" : "open-lesson";
-                  const attrs = isExam ? `data-hash="#/exam/${item.id}"` : `data-id="${item.id}"`;
-                  const meta = isExam ? `考试 · ${score >= 0 ? `${score} 分` : minutesLabel(item.minutes)}` : `${TYPE_LABEL[item.type]} · ${minutesLabel(item.minutes)}`;
-                  const result = done ? "已完成" : locked ? "待授权" : isExam ? "去考试" : "去学习";
-                  return `<button class="learning-task ${done ? "done" : ""} ${locked ? "locked" : ""}" data-act="${action}" ${attrs} aria-label="${escapeHtml(`${item.title}，${meta}，${result}`)}">
+  function renderHomeTaskRow(task, previous) {
+    const item = task.data;
+    const isExam = task.kind === "exam";
+    const locked = isExam ? !Gate.canExam(item) : !Gate.canLesson(item);
+    const score = isExam ? bestScore(item.id) : -1;
+    const done = isExam ? score >= item.pass : lessonCompletedForProgress(item, state.progress);
+    if (previous && previous.done === done && previous.score === score && previous.locked === locked) return previous;
+    const row = { done, score, locked };
+    const action = locked ? "locked" : isExam ? "go" : "open-lesson";
+    const attrs = isExam ? `data-hash="#/exam/${item.id}"` : `data-id="${item.id}"`;
+    const meta = isExam ? `考试 · ${score >= 0 ? `${score} 分` : minutesLabel(item.minutes)}` : `${TYPE_LABEL[item.type]} · ${minutesLabel(item.minutes)}`;
+    const result = done ? "已完成" : locked ? "待授权" : isExam ? "去考试" : "去学习";
+    row.html = `<button class="learning-task ${done ? "done" : ""} ${locked ? "locked" : ""}" data-act="${action}" ${attrs} aria-label="${escapeHtml(`${item.title}，${meta}，${result}`)}">
                     <span class="task-status" aria-hidden="true">${done ? "✓" : locked ? "锁" : ""}</span>
                     <span class="task-main">
                       <strong>${escapeHtml(item.title)}</strong>
@@ -1838,28 +1953,87 @@
                     </span>
                     <span class="task-result">${done ? "" : locked ? "待授权" : `<i aria-hidden="true">›</i>`}</span>
                   </button>`;
-
+    return row;
   }
 
-  function renderHomeTaskItems(items, stageId, openGroups, expand = expandTaskItems) {
+  function renderHomeTaskItems(items, stageId, openGroups, expand = expandTaskItems, snapshot, previous) {
     const seen = new Set();
-    return items.map(entry => {
-      const expanded = expand([entry]).map(item => ({ kind: item.kind, data: item.kind === "exam" ? examById(item.id) : lessonById(item.id) })).filter(task => task.data);
-      const rows = expanded.filter(task => { const key = taskBoardEntryKey(task.kind, task.data.id); if (seen.has(key)) return false; seen.add(key); return true; });
-      if (!["lesson-group", "exam-group"].includes(entry.kind)) return rows.map(renderHomeTaskRow).join("");
+    return items.map((entry, index) => {
+      let prepared = previous?.entries[index];
+      if (!prepared) {
+        const expanded = expand([entry]).map(item => ({
+          kind: item.kind, id: item.id, data: item.kind === "exam" ? examById(item.id) : lessonById(item.id)
+        })).filter(task => task.data);
+        const rows = expanded.filter(task => {
+          const key = taskBoardEntryKey(task.kind, task.data.id);
+          if (seen.has(key)) return false;
+          seen.add(key);
+          return true;
+        });
+        prepared = { expanded, rows };
+      }
+      if (snapshot) snapshot.entries.push(prepared);
+      const { expanded, rows } = prepared;
+      const rowHTML = rows.map(task => {
+        const row = renderHomeTaskRow(task, previous?.rows[snapshot.rows.length]);
+        if (snapshot) snapshot.rows.push(row);
+        return row.html;
+      });
+      if (!["lesson-group", "exam-group"].includes(entry.kind)) return previous ? "" : rowHTML.join("");
       const name = taskBoardEntry(entry.kind, entry.id)?.title || "分组已移除";
       const done = expanded.filter(task => task.kind === "exam" ? bestScore(task.data.id) >= task.data.pass : isDone(task.data.id)).length;
       const key = `${stageId}:${entry.kind}:${entry.id}`;
-      return `<div class="learning-task-group-row ${expanded.length > 0 && done === expanded.length ? "done" : ""}"><span class="task-status" aria-hidden="true">${expanded.length > 0 && done === expanded.length ? "✓" : ""}</span><details class="learning-task-group" data-task-group-key="${escapeHtml(key)}" ${openGroups.has(key) ? "open" : ""}><summary aria-label="${escapeHtml(`${name}，${expanded.length > 0 && done === expanded.length ? "已完成" : "未完成"}，${done}/${expanded.length}`)}"><span class="task-group-title"><strong>${escapeHtml(name)}</strong><small>${taskEntryLabel(entry.kind)}</small></span><span>${done}/${expanded.length}<i aria-hidden="true">›</i></span></summary><div>${rows.length ? rows.map(renderHomeTaskRow).join("") : `<p class="task-group-empty">${expanded.length ? "内容已在此任务的其他位置列出" : "此分组暂无内容"}</p>`}</div></details></div>`;
+      const complete = expanded.length > 0 && done === expanded.length;
+      const summary = `<summary aria-label="${escapeHtml(`${name}，${complete ? "已完成" : "未完成"}，${done}/${expanded.length}`)}"><span class="task-group-title"><strong>${escapeHtml(name)}</strong><small>${taskEntryLabel(entry.kind)}</small></span><span>${done}/${expanded.length}<i aria-hidden="true">›</i></span></summary>`;
+      if (snapshot) snapshot.groups.push({ summary, complete });
+      if (previous) return "";
+      return `<div class="learning-task-group-row ${complete ? "done" : ""}"><span class="task-status" aria-hidden="true">${complete ? "✓" : ""}</span><details class="learning-task-group" data-task-group-key="${escapeHtml(key)}" ${openGroups.has(key) ? "open" : ""}>${summary}<div>${rows.length ? rowHTML.join("") : `<p class="task-group-empty">${expanded.length ? "内容已在此任务的其他位置列出" : "此分组暂无内容"}</p>`}</div></details></div>`;
     }).join("");
   }
 
-  function renderHome(target = view(), preview = false) {
+  function updateHomeTasks(panel, stages, snapshots, total) {
+    const template = document.createElement("template");
+    const patch = (node, html) => {
+      template.innerHTML = html;
+      window.AcademyStableView.patchRow(node, template.content.firstElementChild);
+    };
+    const tabs = panel.querySelectorAll(".stage-tab");
+    const sections = panel.querySelectorAll(".learning-stage");
+    const count = panel.querySelector(".learning-plan-head b");
+    if (count.textContent !== total) count.textContent = total;
+    stages.forEach((stage, index) => {
+      const previous = homeTasks.snapshots[index];
+      const next = snapshots[index];
+      const section = sections[index];
+      if (stage.done !== previous.done) {
+        tabs[index].setAttribute("aria-label", `${stage.label || `任务 ${index + 1}`}，${stage.title}，已完成 ${stage.done}/${stage.total} 项`);
+        section.querySelector(".learning-stage-copy small").textContent = `已完成 ${stage.done}/${stage.total} 项`;
+        const bar = section.querySelector(".stage-progress");
+        bar.setAttribute("aria-valuenow", String(stage.percent));
+        bar.firstElementChild.setAttribute("style", `width:${stage.percent}%`);
+      }
+      const rows = section.querySelectorAll(".learning-task");
+      next.rows.forEach((row, i) => {
+        if (row !== previous.rows[i]) patch(rows[i], row.html);
+      });
+      const groups = section.querySelectorAll(".learning-task-group-row");
+      next.groups.forEach((group, i) => {
+        if (group.summary === previous.groups[i].summary) return;
+        const node = groups[i];
+        node.classList.toggle("done", group.complete);
+        node.firstElementChild.textContent = group.complete ? "✓" : "";
+        patch(node.querySelector("summary"), group.summary);
+      });
+    });
+  }
+
+  function renderHome(target = view(), preview = false, background = false) {
     const openTaskGroups = new Set(Array.from(target.querySelectorAll("[data-task-group-key][open]")).map(group => group.dataset.taskGroupKey));
     const previousStage = target.querySelector('.learning-stage:not([hidden])')?.dataset.stageKey;
     if (!preview) setTop("Auto Office", false);
     if (!preview) setTab("home");
-    const box = inbox();
+    const box = workbenchInbox();
+    if (!preview) updateNotificationButton(box.unreadNotices.length);
     const next = box.urgentLessons[0] || nextLesson();
     const now = new Date();
     const todayStatus = todayStatusForHour(now.getHours());
@@ -1877,40 +2051,52 @@
       .filter((exam) => Gate.canExam(exam) && (isUrgentTrack(exam.track) || bestScore(exam.id) < exam.pass))
       .sort((a, b) => Number(isUrgentTrack(b.track)) - Number(isUrgentTrack(a.track)));
     const importantMessages = box.unreadNotices.slice(0, 5);
-    const taskBoard = normalizeTaskBoard(DATA.taskBoard, DATA.lessons, DATA.exams);
+    const panel = background && homeTasks?.panel;
+    const reuse = panel && target.contains(panel) && homeTasks.board === DATA.taskBoard &&
+      homeTasks.lessons === DATA.lessons && homeTasks.exams === DATA.exams &&
+      homeTasks.user === Auth.session && homeTasks.directory === DATA.staffDirectory;
+    const taskBoard = reuse ? homeTasks.taskBoard : normalizeTaskBoard(DATA.taskBoard, DATA.lessons, DATA.exams);
     const expand = createTaskExpander();
-    const stages = taskBoard.stages.filter(stage => noticeVisibleTo(stage)).map((stage) => {
-      const tasks = expand(stage.items).map((item) => ({
-        kind: item.kind,
-        data: item.kind === "exam" ? examById(item.id) : lessonById(item.id)
-      })).filter((item) => item.data);
-      const progress = taskItemProgress(stage.items, entry => entry.kind === "lesson" ? isDone(entry.id) : bestScore(entry.id) >= examById(entry.id).pass, expand);
-      const done = progress.done;
-      const available = tasks.some((task) => task.kind === "lesson" ? Gate.canLesson(task.data) : Gate.canExam(task.data));
+    const visibleStages = taskBoard.stages.filter(stage => noticeVisibleTo(stage));
+    const retain = reuse && visibleStages.length === homeTasks.snapshots.length &&
+      visibleStages.every((stage, i) => stage.id === homeTasks.snapshots[i].id);
+    const snapshots = visibleStages.map(stage => ({ id: stage.id, entries: [], rows: [], groups: [] }));
+    const lists = visibleStages.map((stage, index) => renderHomeTaskItems(
+      stage.items, stage.id, openTaskGroups, expand, snapshots[index], retain ? homeTasks.snapshots[index] : null
+    ));
+    const stages = visibleStages.map((stage, index) => {
+      const snapshot = snapshots[index];
+      const progress = taskItemProgress(stage.items, entry => entry.kind === "lesson"
+        ? lessonCompletedForProgress(entry.data, state.progress)
+        : bestScore(entry.id) >= entry.data.pass, expand, snapshot.entries);
+      snapshot.done = progress.done;
       return {
-        id: stage.id,
-        items: stage.items,
-        total: progress.total,
-        tasks,
-        done,
-        available,
-        title: stage.title,
-        label: stage.label,
-        percent: progress.total ? Math.round((done / progress.total) * 100) : 0
+        ...stage, ...progress,
+        available: snapshot.rows.some(row => !row.locked),
+        percent: progress.total ? Math.round((progress.done / progress.total) * 100) : 0
       };
     });
     const retainedStage = stages.findIndex(stage => stage.id === previousStage);
     const activeStage = retainedStage >= 0 ? retainedStage : Math.max(0, stages.findIndex((stage) => stage.available && stage.done < stage.total));
     const taskBoardTotal = stages.reduce((sum, stage) => sum + stage.total, 0);
     const taskBoardDone = stages.reduce((sum, stage) => sum + stage.done, 0);
-
-    target.innerHTML = `
+    const examMarkup = `<section data-home-block="exams"><div class="sec-title"><h3>重要考试</h3><span>${importantExams.length}</span></div>
+      ${importantExams.length ? importantExams.slice(0, 4).map((exam) => {
+          const best = bestScore(exam.id);
+          return `<button class="card lesson-card" data-act="go" data-hash="#/exam/${exam.id}">
+            <div class="top"><span class="ops-tag">${isUrgentTrack(exam.track) ? "关键考核" : "待复查"}${best >= 0 ? ` · ${best}分` : ""}</span><span>${minutesLabel(exam.minutes)}</span></div>
+            <strong>${escapeHtml(exam.title)}</strong>
+            <p class="muted">${escapeHtml(exam.summary)}</p>
+          </button>`;
+        }).join("") : `<div class="card notice clear"><strong>暂无待完成的重要考试</strong></div>`}
+    </section>`;
+    const html = `
       <header data-home-block="status" class="hello home-status" aria-label="今日状态">
         <div class="home-status-copy">
           <h2>${todayStatus.greeting}，${memberName}。</h2>
           <div class="home-status-meta">
             <p>今天是<time datetime="${dateTime}">${date}</time>。</p>
-            <p>${escapeHtml(ScheduleStatus.nextRestLabel(Auth.session?.id, now))}</p>
+            <p data-next-rest>${escapeHtml(ScheduleStatus.nextRestLabel(Auth.session?.id, now))}</p>
           </div>
           ${todayStatus.restReminder ? `<p class="home-rest-reminder">夜深了，早点休息。</p>` : ""}
         </div>
@@ -1941,7 +2127,7 @@
             <span class="pending-action ao-primary">${item.action}</span>
           </button>`).join("") : `<div class="pending-empty">当前待办已完成 <span aria-hidden="true">✓</span></div>`}
         </div>
-      </section><section data-home-block="tasks" class="learning-plan">
+      </section>${retain ? '<section data-home-block="tasks"></section>' : `<section data-home-block="tasks" class="learning-plan">
         <header class="learning-plan-head">
           <h3>我的任务</h3>
           <strong><small>已完成</small><b>${taskBoardDone}/${taskBoardTotal}</b></strong>
@@ -1961,11 +2147,11 @@
               </div>
               <div class="stage-progress" style="--progress-segments:${Math.max(1, stage.total)}" role="progressbar" aria-label="阶段进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${stage.percent}"><i style="width:${stage.percent}%"></i></div>
               <div class="task-list">
-                ${renderHomeTaskItems(stage.items, stage.id, openTaskGroups, expand)}
+                ${lists[stageIndex]}
               </div>
             </section>`).join("")}
         </div>
-      </section>
+      </section>`}
       <section data-home-block="messages"><div class="sec-title"><h3>重要消息</h3><span>${importantMessages.length}</span></div>
       ${importantMessages.length ? importantMessages.map((item) => `
         <button class="card notice unread-message ${item.tone === "urgent" ? "urgent" : ""}" data-act="${item.act}" data-message-key="${escapeHtml(item.key)}" ${item.id ? `data-id="${item.id}"` : ""} ${item.hash ? `data-hash="${item.hash}"` : ""}>
@@ -1973,20 +2159,32 @@
           <strong>${escapeHtml(item.title)}</strong>
           <p class="muted">${escapeHtml(item.detail)}</p>
         </button>`).join("") : `<div class="card notice clear"><strong>暂无待处理消息</strong></div>`}
-      </section><section data-home-block="exams"><div class="sec-title"><h3>重要考试</h3><span>${importantExams.length}</span></div>
-      ${importantExams.length ? importantExams.slice(0, 4).map((exam) => {
-          const best = bestScore(exam.id);
-          return `<button class="card lesson-card" data-act="go" data-hash="#/exam/${exam.id}">
-            <div class="top"><span class="ops-tag">${isUrgentTrack(exam.track) ? "关键考核" : "待复查"}${best >= 0 ? ` · ${best}分` : ""}</span><span>${minutesLabel(exam.minutes)}</span></div>
-            <strong>${escapeHtml(exam.title)}</strong>
-            <p class="muted">${escapeHtml(exam.summary)}</p>
-          </button>`;
-        }).join("") : `<div class="card notice clear"><strong>暂无待完成的重要考试</strong></div>`}
-    </section>`;
-    HomeLayout.apply(target, DATA.homeLayout, preview);
+      </section>${examMarkup}`;
+    if (retain) {
+      const template = document.createElement("template");
+      template.innerHTML = html;
+      for (const block of Array.from(template.content.children)) {
+        const key = block.dataset.homeBlock;
+        if (key === "tasks" || (key === "exams" && homeTasks.examMarkup === examMarkup)) continue;
+        const current = target.querySelector(`[data-home-block="${key}"]`);
+        block.hidden = current.hidden;
+        if (!current.isEqualNode(block)) current.replaceWith(block);
+      }
+      updateHomeTasks(panel, stages, snapshots, `${taskBoardDone}/${taskBoardTotal}`);
+    } else {
+      target.innerHTML = html;
+      HomeLayout.apply(target, DATA.homeLayout, preview);
+    }
     window.AcademyWorkbench?.render(target);
     if (preview) return;
+    homeRenderedAt = now;
     window.AcademyDailyStatus.connect();
+    homeTasks = {
+      panel: target.querySelector('[data-home-block="tasks"]'), snapshots, taskBoard, examMarkup,
+      board: DATA.taskBoard, lessons: DATA.lessons, exams: DATA.exams,
+      user: Auth.session, directory: DATA.staffDirectory
+    };
+    if (retain) return;
     target.querySelectorAll("[data-stage-target]").forEach((button) => {
       button.addEventListener("click", () => {
         preserveTaskPosition(target, () => {
@@ -2083,24 +2281,36 @@
       if (this.sequence(phonetic.full, query)) return 45 * weight;
       return 0;
     },
+    field(text) {
+      return { text, normalized: this.normalize(text) };
+    },
     fields(lesson) {
+      return { lesson, title: this.field(lesson.title) };
+    },
+    bodyField(lesson) {
       const blockText = Array.isArray(lesson.blocks)
         ? lesson.blocks.map((block) => [block.text, block.title, ...(block.items || [])].filter(Boolean).join(" ")).join(" ")
         : "";
-      return [lesson.title, lesson.summary, lesson.track, blockText].map(text => ({ text, normalized: this.normalize(text) }));
+      return this.field(blockText);
     },
     rank(fields, query) {
       if (!query) return 1;
-      return Math.max(
-        this.fieldScore(fields[0], query, 4),
-        this.fieldScore(fields[1], query, 2),
-        this.fieldScore(fields[2], query, 1.4),
-        this.fieldScore(fields[3], query, 1)
-      );
+      // Exact matches score at most 180 per weight unit. Once a field
+      // reaches the next field's ceiling, later fields cannot change rank.
+      let score = this.fieldScore(fields.title, query, 4);
+      if (score >= 180 * 2) return score;
+      fields.summary ??= this.field(fields.lesson.summary);
+      score = Math.max(score, this.fieldScore(fields.summary, query, 2));
+      if (score >= 180 * 1.4) return score;
+      fields.track ??= this.field(fields.lesson.track);
+      score = Math.max(score, this.fieldScore(fields.track, query, 1.4));
+      if (score >= 180) return score;
+      fields.body ??= this.bodyField(fields.lesson);
+      return Math.max(score, this.fieldScore(fields.body, query, 1));
     }
   };
 
-  function renderCourseCards(items) {
+  function renderCourseCards(items, groupNames) {
     if (!items.length) return `
       <div class="course-search-empty">
         <strong>没有找到相关课程</strong>
@@ -2109,7 +2319,7 @@
     return items.map((lesson) => {
       const locked = !Gate.canLesson(lesson);
       const done = isDone(lesson.id);
-      const groupBadges = lessonGroupNames(lesson).map((name) => `<span>${escapeHtml(name)}</span>`).join("");
+      const groupBadges = lessonGroupNames(lesson, groupNames).map((name) => `<span>${escapeHtml(name)}</span>`).join("");
       const accessibleState = done ? "已学习" : locked ? "需授权" : `${TYPE_LABEL[lesson.type]}，${minutesLabel(lesson.minutes)}`;
       return `<button class="card lesson-card course-result ${done ? "is-complete" : ""}" data-act="open-lesson" data-id="${lesson.id}" ${done ? 'data-course-learned="true"' : 'data-course-pending="true"'} aria-label="${escapeHtml(`${lesson.title}，${accessibleState}`)}">
         <div class="course-result-body">
@@ -2127,7 +2337,12 @@
   function renderGroupedCourses(items, renderer, scope, forceOpen = false) {
     if (!items.length) return renderer(items);
     const configuredGroups = DATA.courseGroups || [];
-    const members = new Map(configuredGroups.map(group => [group.id, []]));
+    const members = new Map();
+    const groupNames = new Map();
+    for (const group of configuredGroups) {
+      members.set(group.id, []);
+      if (!groupNames.has(group.id)) groupNames.set(group.id, group.name || "未命名分组");
+    }
     const ungrouped = [];
     for (const item of items) {
       let grouped = false;
@@ -2143,7 +2358,7 @@
     if (ungrouped.length) groups.push({ id: "ungrouped", name: "未分组", items: ungrouped });
     return groups.map(group => {
       const key = `${scope}:${group.id}`;
-      return `<details class="course-list-group" data-course-list-group="${escapeHtml(key)}" ${forceOpen || courseGroupExpansion.get(key) ? "open" : ""}><summary><strong>${escapeHtml(group.name)}</strong><span>${group.items.length} 门课程</span><i aria-hidden="true">›</i></summary><div class="course-list-group-content">${renderer(group.items)}</div></details>`;
+      return `<details class="course-list-group" data-course-list-group="${escapeHtml(key)}" ${forceOpen || courseGroupExpansion.get(key) ? "open" : ""}><summary><strong>${escapeHtml(group.name)}</strong><span>${group.items.length} 门课程</span><i aria-hidden="true">›</i></summary><div class="course-list-group-content">${renderer(group.items, groupNames)}</div></details>`;
     }).join("");
   }
 
@@ -2158,7 +2373,7 @@
     if (groupId !== "all" && !DATA.courseGroups.some((group) => group.id === groupId)) groupId = "all";
     const chips = [["all", "全部"], ["article", "图文"], ["video", "视频"]];
     const items = DATA.lessons.filter((item) => (type === "all" || item.type === type) && (groupId === "all" || item.groupIds?.includes(groupId)));
-    let renderedCourses = renderGroupedCourses(items, renderCourseCards, "learn", groupId !== "all");
+    const renderedCourses = renderGroupedCourses(items, renderCourseCards, "learn", groupId !== "all");
     view().innerHTML = `
       <div class="course-search" role="search">
         <span class="course-search-icon" aria-hidden="true"></span>
@@ -2181,25 +2396,33 @@
     const results = document.getElementById("course-search-results");
     const count = document.getElementById("course-search-count");
     let searchFields;
+    let previousQuery = "";
+    let previousMatches = items;
     const updateResults = () => {
       const keyword = input.value.trim();
       const query = CourseSearch.normalize(keyword);
       if (query && !searchFields) searchFields = items.map(lesson => CourseSearch.fields(lesson));
-      const matches = query
+      const matches = query === previousQuery ? previousMatches : query
         ? items.map((lesson, index) => ({ lesson, index, score: CourseSearch.rank(searchFields[index], query) }))
           .filter((item) => item.score > 0)
           .sort((a, b) => b.score - a.score || a.index - b.index)
           .map((item) => item.lesson)
         : items;
-      // A duplicate input/search event can return the same cards. Compare the
-      // live disclosures as well, since the learner may have toggled a group.
-      const next = renderGroupedCourses(matches, renderCourseCards, "learn", Boolean(keyword) || groupId !== "all");
-      const unchanged = next === renderedCourses && [...results.querySelectorAll("[data-course-list-group]")].every(group =>
-        group.open === Boolean(keyword || groupId !== "all" || courseGroupExpansion.get(group.dataset.courseListGroup)));
-      if (!unchanged) {
-        results.innerHTML = next;
-        renderedCourses = next;
+      const forceOpen = Boolean(keyword) || groupId !== "all";
+      const sameCards = matches === previousMatches || (matches.length === previousMatches.length &&
+        matches.every((lesson, index) => lesson === previousMatches[index]));
+      if (sameCards) {
+        for (const group of results.children) {
+          const key = group.dataset.courseListGroup;
+          if (!key) continue;
+          const open = forceOpen || Boolean(courseGroupExpansion.get(key));
+          if (group.open !== open) group.open = open;
+        }
+      } else {
+        results.innerHTML = renderGroupedCourses(matches, renderCourseCards, "learn", forceOpen);
       }
+      previousQuery = query;
+      previousMatches = matches;
       count.textContent = keyword ? `找到 ${matches.length} 门课程` : `共 ${items.length} 门课程`;
       clear.hidden = !keyword;
     };
@@ -2212,6 +2435,7 @@
     });
     CourseSearch.ensure().then(() => {
       CourseSearch.cache.clear();
+      previousQuery = null;
       if (state.route?.name === "learn" && input.isConnected && input.value.trim()) updateResults();
     });
   }
@@ -2295,111 +2519,23 @@
     return "仅基本";
   }
 
-  function renderOpsTabs(section) {
-    const sections = [
-      { key: "layout", icon: "home", label: "首页布局", fullLabel: "首页布局", count: 6 },
-      { key: "lessons", icon: "learn", label: "课程", fullLabel: "课程内容", count: DATA.lessons.length },
-      { key: "exams", icon: "exam", label: "考试", fullLabel: "考试题库", count: DATA.exams.length },
-      { key: "notices", icon: "bell", label: "通知", fullLabel: "事务通知", count: (DATA.notices || []).length },
-      { key: "tasks", icon: "group", label: "任务", fullLabel: "任务管理", count: (DATA.taskBoard?.stages || []).length },
-      { key: "status", icon: "bell", label: "今日状态", fullLabel: "今日状态", count: 7 },
-      { key: "staff", icon: "me", label: "员工", fullLabel: "员工与权限", count: Auth.list().length },
-      { key: "security", icon: "me", label: "登录记录", fullLabel: "登录记录", count: null }
-    ];
-    return `<nav class="ops-subtabs" aria-label="运营事务导航">${sections.map((item) => `
-      <button class="${section === item.key ? "on" : ""}" data-act="ops-tab" data-section="${item.key}" aria-label="${item.fullLabel}${item.count == null ? '' : `，${item.count} 项`}" ${section === item.key ? 'aria-current="page"' : ""}>
-        <span class="ops-nav-mark">${svgIcon(item.icon)}</span>
-        <span class="ops-nav-label">${item.label}</span>
-        ${item.count == null ? '' : `<small>${item.count}</small>`}
-      </button>
-    `).join("")}</nav>`;
-  }
-
-  function lessonForEditor(raw) {
-    const blocks = Array.isArray(raw?.blocks) ? raw.blocks : [];
-    const track = normalizeTrack(raw?.track);
-    const availableGroupIds = new Set((DATA.courseGroups || []).map((group) => group.id));
-    const groupIds = normalizeLessonGroupIds(raw?.groupIds, track).filter((id) => availableGroupIds.has(id));
-    return {
-      id: raw?.id || "",
-      title: coerceString(raw?.title, ""),
-      track,
-      groupIds,
-      type: normalizeLessonType(raw?.type),
-      minutes: Math.max(1, Math.round(coerceNumber(raw?.minutes, 3))),
-      summary: coerceString(raw?.summary, ""),
-      access: raw?.access === "basic" ? "basic" : "full",
-      videoDurationSeconds: Math.max(0, Number(raw?.videoDurationSeconds) || 0),
-      mediaUrl: coerceString(raw?.mediaUrl, ""),
-      document: window.AcademyDocuments.normalize(raw?.document),
-      requiredExamId: coerceString(raw?.requiredExamId, ""),
-      requireConfirmation: raw?.requireConfirmation !== false,
-      notify: raw?.id ? raw?.notify !== false : raw?.notify === true,
-      blocks: blocks.length ? blocks : defaultBlocks(coerceString(raw?.summary, "课程内容待完善。")),
-      scenes: Array.isArray(raw?.scenes) && raw.scenes.length ? raw.scenes : []
-    };
-  }
-
-  function lessonCompletionLabel(lesson) {
-    if (lesson.requiredExamId) {
-      const exam = examById(lesson.requiredExamId);
-      return exam ? `通过「${exam.title}」` : "关联考试不可用";
-    }
-    return lesson.requireConfirmation ? "员工确认完成" : "阅读或观看结束自动完成";
-  }
-
-  function examForEditor(raw) {
-    return {
-      id: raw?.id || "",
-      title: coerceString(raw?.title, ""),
-      track: normalizeTrack(raw?.track),
-      pass: Math.max(1, Math.min(100, Math.round(coerceNumber(raw?.pass, 80)))),
-      minutes: Math.max(1, Math.round(coerceNumber(raw?.minutes, 8))),
-      summary: coerceString(raw?.summary, ""),
-      notify: raw?.notify !== false,
-      questions: Array.isArray(raw?.questions) ? raw.questions : []
-    };
-  }
-
-  function noticeForEditor(raw) {
-    return {
-      id: raw?.id || "",
-      title: coerceString(raw?.title, ""),
-      kicker: coerceString(raw?.kicker, "运营通知"),
-      detail: coerceString(raw?.detail, ""),
-      tone: raw?.tone === "urgent" ? "urgent" : "info",
-      createdAt: coerceNumber(raw?.createdAt, Date.now()),
-      notify: raw?.notify !== false,
-      audience: normalizeNoticeAudience(raw?.audience)
-    };
-  }
-
-  function renderDateTimeInput(ms) {
-    const date = new Date(coerceNumber(ms, Date.now()));
-    const pad = (num) => String(num).padStart(2, "0");
-    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
-  }
-
   function renderDateLabel(ms) {
     const date = new Date(coerceNumber(ms, Date.now()));
     const pad = (num) => String(num).padStart(2, "0");
     return `${date.getMonth() + 1}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
   }
 
-  function renderPublishToggle(id, checked, title, hint) {
-    return `<label class="publish-option" for="${id}">
-      <input id="${id}" type="checkbox" ${checked ? "checked" : ""}>
-      <span><b>${title}</b><small>${hint}</small></span>
-      <i aria-hidden="true"></i>
-    </label>`;
-  }
-
-  function courseGroupName(groupId) {
-    return DATA.courseGroups?.find((group) => group.id === groupId)?.name || "未命名分组";
-  }
-
-  function lessonGroupNames(lesson) {
-    return (lesson?.groupIds || []).filter(id => DATA.courseGroups.some(group => group.id === id)).map(courseGroupName);
+  function lessonGroupNames(lesson, groupNames) {
+    const names = [];
+    for (const id of lesson?.groupIds || []) {
+      if (groupNames) {
+        if (groupNames.has(id)) names.push(groupNames.get(id));
+      } else {
+        const group = DATA.courseGroups.find(item => item.id === id);
+        if (group) names.push(group.name || "未命名分组");
+      }
+    }
+    return names;
   }
 
   function lessonBlockTemplates(kind) {
@@ -2532,18 +2668,35 @@
     return blocks;
   }
 
-  function estimateLessonDuration(lesson, exams = []) {
+  function estimateLessonDuration(lesson, exams = [], cache) {
     const strings = [];
+    const collect = value => {
+      if (typeof value === "string") strings.push(value);
+      else if (Array.isArray(value)) value.forEach(collect);
+    };
     for (const block of lesson.blocks || []) {
-      for (const key of ["text", "title", "items", "headers", "rows"]) {
-        const collect = value => { if (typeof value === "string") strings.push(value); else if (Array.isArray(value)) value.forEach(collect); };
-        collect(block[key]);
-      }
+      for (const key of ["text", "title", "items", "headers", "rows"]) collect(block[key]);
     }
     if (lesson.type === "document" && lesson.document?.text) strings.push(lesson.document.text);
-    const text = strings.join(" ").replace(/<[^>]*>/g, " ");
-    const characters = (text.match(/[\p{Script=Han}]/gu) || []).length;
-    const words = (text.match(/[A-Za-z0-9]+(?:['’-][A-Za-z0-9]+)*/g) || []).length;
+    const count = text => ({
+      characters: (text.match(/[\p{Script=Han}]/gu) || []).length,
+      words: (text.match(/[A-Za-z0-9]+(?:['’-][A-Za-z0-9]+)*/g) || []).length
+    });
+    let characters = 0, words = 0;
+    // Tags can span fields, so preserve the original joined-text rules for markup.
+    if (!cache || strings.some(text => text.includes("<"))) {
+      ({ characters, words } = count(strings.join(" ").replace(/<[^>]*>/g, " ")));
+    } else {
+      const next = new Map();
+      for (const text of strings) {
+        const totals = next.get(text) || cache.get(text) || count(text);
+        next.set(text, totals);
+        characters += totals.characters;
+        words += totals.words;
+      }
+      cache.clear();
+      for (const [text, totals] of next) cache.set(text, totals);
+    }
     // Conservative training assumptions, not individual measured reading speed.
     const reading = characters / 300 + words / 200;
     const review = (lesson.blocks || []).reduce((sum, block) => sum + (block.type === "figure" ? .5 : block.type === "table" ? .25 : 0), 0);
@@ -2554,16 +2707,17 @@
       incomplete: lesson.type === "video" && !video };
   }
 
-  function updateLessonDuration() {
+  const lessonDurationCache = new Map();
+
+  function updateLessonDuration(blocks) {
     const input = document.getElementById("ops-lesson-minutes");
     if (!input) return;
     const confirmation = document.getElementById("ops-lesson-require-confirmation")?.closest("label");
     if (confirmation) confirmation.hidden = Boolean(document.getElementById("ops-lesson-required-exam")?.value);
-    let blocks = [];
-    try { blocks = JSON.parse(document.getElementById("ops-lesson-blocks")?.value || "[]"); } catch (_) {}
+    blocks ??= collectLessonBlocksFromBuilder();
     const result = estimateLessonDuration({ blocks, document: readDocumentEditor(), type: document.getElementById("ops-lesson-type")?.value,
       videoDurationSeconds: document.getElementById("ops-lesson-video-duration")?.value,
-      requiredExamId: document.getElementById("ops-lesson-required-exam")?.value }, DATA.exams);
+      requiredExamId: document.getElementById("ops-lesson-required-exam")?.value }, DATA.exams, lessonDurationCache);
     input.value = result.minutes;
     const output = document.getElementById("ops-lesson-duration-output");
     if (output) output.textContent = `${result.incomplete ? "至少" : "约"} ${result.minutes} 分钟`;
@@ -2571,13 +2725,10 @@
     if (hint) hint.textContent = `${result.characters} 字 / ${result.words} 词 · 阅读 ${Math.ceil(result.reading + result.review)} 分钟${result.video ? ` · 视频 ${result.video.toFixed(1)} 分钟` : ""}${result.examination ? ` · 考试按上限 ${result.examination} 分钟` : ""}${result.incomplete ? " · 视频时长待读取，当前为部分估算" : " · 自动估算"}`;
   }
 
-  function syncLessonBlocksJson() {
+  function syncLessonBlocks(deferWrite = false) {
     const blocks = collectLessonBlocksFromBuilder();
-    const area = document.getElementById("ops-lesson-blocks");
-    if (blocks !== null && area) area.value = JSON.stringify(blocks, null, 2);
-    updateLessonDuration();
-    if (blocks !== null) saveLessonDraft();
-    return blocks;
+    updateLessonDuration(blocks);
+    saveLessonDraft(blocks, deferWrite);
   }
 
   function refreshLessonBlockNumbers() {
@@ -2588,10 +2739,10 @@
   }
 
   function resizeLessonEditorFields(root = document) {
-    root.querySelectorAll?.("textarea").forEach((area) => {
-      area.style.height = "auto";
-      area.style.height = `${Math.max(44, area.scrollHeight)}px`;
-    });
+    const fields = root.querySelectorAll("textarea:not([hidden])");
+    for (const area of fields) area.style.height = "auto";
+    const heights = Array.from(fields, area => Math.max(44, area.scrollHeight));
+    fields.forEach((area, index) => { area.style.height = `${heights[index]}px`; });
   }
 
   let draggedLessonBlock = null;
@@ -2600,13 +2751,19 @@
   function placeDraggedLessonBlock(clientY) {
     const builder = document.getElementById("ops-lesson-block-builder");
     if (!builder || !draggedLessonBlock) return;
-    const siblings = Array.from(builder.querySelectorAll(".lesson-block-card")).filter((card) => card !== draggedLessonBlock);
-    const before = siblings.find((card) => {
-      const rect = card.getBoundingClientRect();
-      return clientY < rect.top + rect.height / 2;
-    });
-    if (before) builder.insertBefore(draggedLessonBlock, before);
-    else builder.appendChild(draggedLessonBlock);
+    if (draggedLessonBlock.parentElement !== builder) return;
+    // The single-column grid keeps card midpoints in document order.
+    const cards = builder.children;
+    let low = 0, high = cards.length;
+    while (low < high) {
+      const middle = Math.floor((low + high) / 2);
+      const rect = cards[middle].getBoundingClientRect();
+      if (clientY < rect.top + rect.height / 2) high = middle;
+      else low = middle + 1;
+    }
+    const before = cards[low] || null;
+    if (before === draggedLessonBlock || before === draggedLessonBlock.nextElementSibling) return;
+    builder.insertBefore(draggedLessonBlock, before);
   }
 
   function finishLessonBlockDrag() {
@@ -2616,7 +2773,7 @@
     draggedLessonBlock = null;
     touchLessonBlockDrag = null;
     refreshLessonBlockNumbers();
-    syncLessonBlocksJson();
+    syncLessonBlocks();
   }
 
   function onLessonBlockDragStart(event) {
@@ -2698,15 +2855,11 @@
   function renderExamQuestionItem(question, index) {
     const data = normalizeQuestion(question, index);
     const questionType = data.type;
-    const options = questionType === "judge" ? [] : Array.isArray(data.options) && data.options.length ? data.options : ["是", "否"];
+    const options = questionType === "judge" ? [] : data.options.map(escapeHtml);
     const safeStem = escapeHtml(data.stem);
-    const answerSingleOptions = options.map((option, optionIndex) =>
-      `<option value="${optionIndex}" ${optionIndex === data.answer ? "selected" : ""}>${escapeHtml(option)} (${optionIndex + 1})</option>`).join("");
-    const answerMultiOptions = options.map((option, optionIndex) =>
-      `<label class="ops-answer-item"><input type="checkbox" data-q="multi-answer" value="${optionIndex}" ${Array.isArray(data.answer) && data.answer.includes(optionIndex) ? "checked" : ""}>${escapeHtml(option)}</label>`).join("");
     const optionItems = options.map((option) =>
       `<div class="ops-option-row">
-        <input type="text" data-q="option" value="${escapeHtml(option)}" placeholder="选项内容">
+        <input type="text" data-q="option" value="${option}" placeholder="选项内容">
       </div>`).join("");
     const answerArea = questionType === "judge" ? `
       <label>标准答案
@@ -2716,10 +2869,12 @@
         </select>
       </label>` : questionType === "single" ? `
       <label>标准答案（单选）
-        <select data-q="single-answer">${answerSingleOptions}</select>
+        <select data-q="single-answer">${options.map((option, optionIndex) =>
+          `<option value="${optionIndex}" ${optionIndex === data.answer ? "selected" : ""}>${option} (${optionIndex + 1})</option>`).join("")}</select>
       </label>` : `
       <label>标准答案（多选）
-        <div class="ops-answer-box">${answerMultiOptions}</div>
+        <div class="ops-answer-box">${options.map((option, optionIndex) =>
+          `<label class="ops-answer-item"><input type="checkbox" data-q="multi-answer" value="${optionIndex}" ${data.answer.includes(optionIndex) ? "checked" : ""}>${option}</label>`).join("")}</div>
       </label>`;
     return `
       <div class="ops-question" data-question-index="${index}">
@@ -2747,11 +2902,6 @@
         <label>解析<textarea data-q="explain" placeholder="题目解析">${escapeHtml(data.explain)}</textarea></label>
       </div>
     `;
-  }
-
-  function renderExamQuestionBuilder(questions) {
-    const list = Array.isArray(questions) && questions.length ? questions : [emptyExamQuestion(0)];
-    return `<div id="ops-exam-question-builder" class="ops-question-builder">${list.map(renderExamQuestionItem).join("")}</div>`;
   }
 
   function collectExamQuestionsFromBuilder() {
@@ -2801,12 +2951,6 @@
     return result.map((question, index) => normalizeQuestion(question, index));
   }
 
-  function parseQuestionSource(sectionItem) {
-    const source = parseJSONArray(sectionItem);
-    if (source === null) return null;
-    return source.map((question, index) => normalizeQuestion(question, index));
-  }
-
   function parseLessonBlocks(sectionItem) {
     const source = parseJSONArray(sectionItem);
     if (source === null) return null;
@@ -2819,88 +2963,20 @@
     return source;
   }
 
-  function renderOpsNoticeEditor(item) {
-    const data = noticeForEditor(item);
-    const timeValue = renderDateTimeInput(data.createdAt);
-    const members = Auth.list().filter((user) => user.access !== "blocked");
-    const audienceOptions = [
-      { value: "all", title: "全体成员", hint: "默认，所有店长和员工都能收到" },
-      { value: "staff", title: "普通员工", hint: "发送给所有非店长成员" },
-      { value: "manager", title: "店长", hint: "仅店长可见" },
-      { value: "selected", title: "指定成员", hint: "只发送给下方勾选的人" }
-    ];
-    return `
-      <form class="card ops-editor" id="ops-editor">
-        <p class="kicker">${data.id ? "编辑通知" : "新增通知"}</p>
-        <label>标题<input id="ops-notice-title" value="${escapeHtml(data.title)}"></label>
-        <label>标签<input id="ops-notice-kicker" value="${escapeHtml(data.kicker)}"></label>
-        <label>内容<textarea id="ops-notice-detail">${escapeHtml(data.detail)}</textarea></label>
-        <fieldset class="notice-audience">
-          <legend>发送给 <span>必选，默认全体成员</span></legend>
-          <div class="audience-options">
-            ${audienceOptions.map((option) => `<label class="audience-option">
-              <input type="radio" name="ops-notice-audience" value="${option.value}" ${data.audience.mode === option.value ? "checked" : ""}>
-              <span><b>${option.title}</b><small>${option.hint}</small></span>
-            </label>`).join("")}
-          </div>
-          <div class="audience-members">
-            <p>指定成员 <small>选择“指定成员”后生效</small></p>
-            ${members.length ? members.map((user) => `<label class="audience-member">
-              <input type="checkbox" name="ops-notice-recipient" value="${escapeHtml(user.id)}" ${data.audience.userIds.includes(user.id) ? "checked" : ""}>
-              <span><b>${escapeHtml(user.name)}</b><small>${user.role === "manager" ? "店长" : "员工"}</small></span>
-            </label>`).join("") : `<p class="muted">暂无可选择成员</p>`}
-          </div>
-        </fieldset>
-        <label>发布时间<input id="ops-notice-createdAt" type="datetime-local" value="${timeValue}"></label>
-        <label>重要程度
-          <select id="ops-notice-tone">
-            <option value="info" ${data.tone === "info" ? "selected" : ""}>一般</option>
-            <option value="urgent" ${data.tone === "urgent" ? "selected" : ""}>重要</option>
-          </select>
-        </label>
-        <fieldset class="publish-options">
-          <legend>消息提醒</legend>
-          ${renderPublishToggle("ops-notice-notify", data.notify, "发送铃铛消息", "发布后进入成员消息列表并显示未读铃铛")}
-        </fieldset>
-        <div class="actions">
-          <button class="primary ao-primary" type="button" data-act="ops-save" data-section="notices" data-id="${data.id}">${data.id ? "保存通知" : "发布通知"}</button>
-          <button class="ghost" type="button" data-act="ops-cancel" data-section="notices">取消</button>
-        </div>
-      </form>
-    `;
-  }
-
-  function renderOpsNoticeList() {
-    const items = (DATA.notices || []).slice().sort((a, b) => b.createdAt - a.createdAt);
-    return `
-      <section class="ops-list" aria-label="通知列表">
-        <header class="ops-list-head"><div><h3>全部通知</h3><span>共 ${items.length} 条，按发布时间排序</span></div></header>
-        ${items.length ? items.map((notice) => `
-          <article class="card ops-item-card ${notice.tone === "urgent" ? "is-urgent" : ""}">
-            <div class="ops-item-main">
-              <div class="ops-item-eyebrow"><span class="ops-tag">${notice.tone === "urgent" ? "重要" : "一般"}</span><time>${renderDateLabel(notice.createdAt)}</time></div>
-              <h3>${escapeHtml(notice.title)}</h3>
-              <p>${escapeHtml(notice.kicker)} · ${escapeHtml(notice.detail)}</p>
-              <div class="ops-meta-list"><span>发送给 ${escapeHtml(noticeAudienceLabel(notice))}</span><span>${notice.notify !== false ? "发送消息提醒" : "静默发布"}</span></div>
-            </div>
-            <div class="ops-item-actions">
-              <button data-act="go" data-hash="#/ops?section=notices&mode=edit&id=${notice.id}">编辑</button>
-              <button class="danger-text" data-act="ops-delete" data-section="notices" data-id="${notice.id}">删除</button>
-            </div>
-          </article>
-        `).join("") : `<p class="empty ops-empty">暂无通知。使用右上角“新建通知”发布第一条消息。</p>`}
-      </section>
-    `;
-  }
+  let examGroupIndex;
 
   function taskBoardEntry(kind, id) {
     if (kind === "exam-group") {
-      if (!id || !DATA.exams.some(exam => exam.track === id)) return null;
-      return { kind, id, title: DATA.tracks.find(track => track.id === id)?.title || id };
+      if (!id) return null;
+      if (examGroupIndex?.exams !== DATA.exams || examGroupIndex.length !== DATA.exams.length) {
+        examGroupIndex = { exams: DATA.exams, length: DATA.exams.length, ids: new Set(DATA.exams.map(exam => exam.track)) };
+      }
+      if (!examGroupIndex.ids.has(id)) return null;
+      return { kind, id, title: itemById(DATA.tracks, id)?.title || id };
     }
     const item = kind === "lesson" ? lessonById(id)
       : kind === "exam" ? examById(id)
-      : kind === "lesson-group" ? DATA.courseGroups?.find(group => group.id === id) : null;
+      : kind === "lesson-group" && DATA.courseGroups ? itemById(DATA.courseGroups, id) : null;
     if (!item) return null;
     return { kind, id, title: kind === "lesson-group" ? item.name : item.title };
   }
@@ -2923,9 +2999,13 @@
       </div>`;
   }
 
-  function renderTaskBoardStageEditor(stage, index) {
-    const entries = taskBoardEntries();
+  function taskBoardOptions() {
+    return taskBoardEntries().map((entry) => `<option value="${escapeHtml(taskBoardEntryKey(entry.kind, entry.id))}">${taskEntryLabel(entry.kind)} · ${escapeHtml(entry.title)}</option>`).join("");
+  }
+
+  function renderTaskBoardStageEditor(stage, index, people = Auth.list()) {
     const audience = normalizeNoticeAudience(stage.audience);
+    const selectedIds = new Set(audience.userIds);
     return `
       <section class="card task-board-stage-editor" data-task-stage-id="${escapeHtml(stage.id)}" data-task-original-audience="${escapeHtml(JSON.stringify(audience))}">
         <header>
@@ -2941,13 +3021,13 @@
             </div>
           </details>
         </header>
-        <details class="task-assignment task-recipient-picker"><summary>接收人 <span data-recipient-count>${Auth.list().filter(user => noticeVisibleTo(stage, user)).length} 人</span></summary>
+        <details class="task-assignment task-recipient-picker"><summary>接收人 <span data-recipient-count>${people.filter(user => noticeVisibleTo({ audience }, user, selectedIds)).length} 人</span></summary>
           <div class="task-recipient-shortcuts"><button type="button" data-act="ops-task-recipients" data-group="all">全选</button><button type="button" data-act="ops-task-recipients" data-group="none">清空</button></div>
           <div class="task-recipient-section-title">按岗位推送</div>
           <div class="task-recipient-roles">${Array.from(new Set([...staffRoles().map(role => role.id), ...(audience.departments || []), ...(audience.mode === "group" && audience.department ? [audience.department] : [])])).map(id => `<label><input type="checkbox" data-task-role value="${escapeHtml(id)}" ${audience.mode === "recipients" && audience.departments.includes(id) || audience.mode === "group" && !audience.employment && audience.department === id ? "checked" : ""}><span>${escapeHtml(staffRoleName(id))}</span></label>`).join("")}</div>
           <p>自动包含所选岗位成员。</p>
           <div class="task-recipient-section-title">指定员工</div>
-          <div class="task-recipients">${Auth.list().filter(user => user.access !== "blocked").map(user => `<label><input type="checkbox" data-task-recipient value="${escapeHtml(user.id)}" ${(audience.mode === "recipients" ? audience.userIds.includes(user.id) : audience.mode === "group" && !audience.employment ? false : noticeVisibleTo(stage, user)) ? "checked" : ""}><span>${escapeHtml(user.name)}<small data-role-included hidden>岗位已包含</small></span></label>`).join("")}</div>
+          <div class="task-recipients"></div>
           <div class="task-recipient-preview" data-recipient-preview role="status" aria-live="polite"></div>
         </details>
         <div class="task-board-editor-items">
@@ -2957,35 +3037,68 @@
         <div class="task-board-item-add">
           <select data-task-item-select aria-label="选择课程、考试或分组">
             <option value="">选择课程、考试或分组</option>
-            ${entries.map((entry) => `<option value="${escapeHtml(taskBoardEntryKey(entry.kind, entry.id))}">${taskEntryLabel(entry.kind)} · ${escapeHtml(entry.title)}</option>`).join("")}
           </select>
           <button type="button" data-act="ops-task-item-add">添加任务</button>
         </div>
       </section>`;
   }
 
-  function refreshTaskRecipientPreview(stage, changed = false) {
+  function prepareTaskRecipients(picker) {
+    const list = picker.querySelector(".task-recipients");
+    if (list.dataset.loaded) return;
+    const stage = picker.closest(".task-board-stage-editor");
+    const audience = JSON.parse(stage.dataset.taskOriginalAudience);
+    const selectedIds = new Set(audience.userIds);
+    const people = Auth.list();
+    list.innerHTML = people.filter(user => user.access !== "blocked").map(user => `<label><input type="checkbox" data-task-recipient value="${escapeHtml(user.id)}" ${(audience.mode === "recipients" ? selectedIds.has(user.id) : audience.mode === "group" && !audience.employment ? false : noticeVisibleTo({ audience }, user, selectedIds)) ? "checked" : ""}><span>${escapeHtml(user.name)}<small data-role-included hidden>岗位已包含</small></span></label>`).join("");
+    list.dataset.loaded = "true";
+    refreshTaskRecipientPreview(stage, false, people, DATA.staffDirectory);
+  }
+
+  function refreshTaskRecipientPreview(stage, changed = false, people = Auth.list(), directory) {
     if (changed) stage.dataset.taskRecipientsChanged = "true";
     const audience = stage.dataset.taskRecipientsChanged === "true" ? {
       mode: "recipients",
       departments: Array.from(stage.querySelectorAll("[data-task-role]:checked")).map(input => input.value),
       userIds: Array.from(stage.querySelectorAll("[data-task-recipient]:checked")).map(input => input.value)
     } : JSON.parse(stage.dataset.taskOriginalAudience || '{"mode":"selected","userIds":[]}');
-    const recipients = Auth.list().filter(user => noticeVisibleTo({ audience }, user));
+    const selectedIds = new Set(audience.userIds);
+    const recipients = people.filter(user => noticeVisibleTo({ audience }, user, selectedIds));
     const count = stage.querySelector("[data-recipient-count]");
-    if (count) count.textContent = `${recipients.length} 人`;
+    const countText = `${recipients.length} 人`;
+    if (count && count.textContent !== countText) count.textContent = countText;
     const preview = stage.querySelector("[data-recipient-preview]");
-    if (preview) preview.innerHTML = `<strong>${recipients.length ? `将推送给 ${recipients.length} 人` : "尚未选择接收人"}</strong><p>${recipients.length ? recipients.map(user => escapeHtml(user.name)).join("、") : "选择岗位或员工后，这里会显示接收名单。"}</p>`;
+    if (preview) {
+      const title = recipients.length ? `将推送给 ${recipients.length} 人` : "尚未选择接收人";
+      const names = recipients.length ? recipients.map(user => user.name).join("、") : "选择岗位或员工后，这里会显示接收名单。";
+      if (!preview.firstElementChild) {
+        preview.innerHTML = `<strong>${title}</strong><p>${escapeHtml(names)}</p>`;
+      } else {
+        if (preview.firstElementChild.textContent !== title) preview.firstElementChild.textContent = title;
+        if (preview.lastElementChild.textContent !== names) preview.lastElementChild.textContent = names;
+      }
+    }
+    if (!stage.querySelector(".task-recipients")?.dataset?.loaded) return;
+    const roles = audience.mode === "recipients" ? audience.departments : [];
+    const roleKey = JSON.stringify(roles);
+    if (stage.dataset.previewRoles === roleKey && stage.previewDirectory === directory) return;
+    stage.dataset.previewRoles = roleKey;
+    stage.previewDirectory = directory;
+    if (!roles.length && !stage.querySelector("[data-role-included]:not([hidden])")) return;
+    const peopleById = new Map(people.map(user => [user.id, user]));
     stage.querySelectorAll("[data-task-recipient]").forEach(input => {
-      const user = Auth.list().find(user => user.id === input.value);
-      const assigned = user && audience.mode === "recipients" && audience.departments.some(id => (staffGroupFor(user.id).departments || []).includes(id));
+      const user = peopleById.get(input.value);
+      const departments = user && roles.length
+        ? staffGroupFor(user.id).departments || [] : [];
+      const assigned = departments.some(id => roles.includes(id));
       const hint = input.closest("label").querySelector("[data-role-included]");
-      if (hint) hint.hidden = !assigned;
+      if (hint && hint.hidden === assigned) hint.hidden = !assigned;
     });
   }
 
   function renderOpsTaskBoard() {
     const board = normalizeTaskBoard(DATA.taskBoard, DATA.lessons, DATA.exams);
+    const people = Auth.list();
     return `
       <form class="ops-editor task-board-editor" id="ops-task-board-editor">
         <input type="hidden" id="ops-task-board-title" value="${escapeHtml(board.title)}">
@@ -2994,7 +3107,7 @@
           <button type="button" class="ghost" data-act="ops-task-stage-add">新建任务</button>
         </div>
         <div class="task-board-stage-list">
-          ${board.stages.map(renderTaskBoardStageEditor).join("")}
+          ${board.stages.map((stage, index) => renderTaskBoardStageEditor(stage, index, people)).join("")}
         </div>
         <div class="lesson-editor-footer task-board-editor-footer">
           <span>分别绑定学习内容与接收人，发布后同步到成员首页</span>
@@ -3021,18 +3134,33 @@
     }, DATA.lessons, DATA.exams);
   }
 
-  function refreshTaskBoardEditor() {
-    const stages = Array.from(document.querySelectorAll(".task-board-stage-editor"));
-    stages.forEach((stage, index) => {
-      refreshTaskRecipientPreview(stage);
-      const used = new Set(Array.from(stage.querySelectorAll(".task-board-editor-item")).map(item => taskBoardEntryKey(item.dataset.taskKind, item.dataset.taskId)));
+  function prepareTaskPicker(event) {
+    const select = event.target;
+    if (!select.matches("[data-task-item-select]") || select.dataset.loaded) return;
+    select.insertAdjacentHTML("beforeend", taskBoardOptions());
+    select.dataset.loaded = "true";
+    refreshTaskStageItems(select.closest(".task-board-stage-editor"));
+  }
+
+  function refreshTaskStageItems(stage) {
+    const items = stage.querySelectorAll(".task-board-editor-item");
+    const empty = stage.querySelector(".task-board-stage-empty");
+    if (empty) empty.hidden = items.length > 0;
+    const select = stage.querySelector("[data-task-item-select]");
+    if (!select?.dataset.loaded) return;
+    const used = new Set(Array.from(items, item => taskBoardEntryKey(item.dataset.taskKind, item.dataset.taskId)));
+    for (const option of select.options) {
+      const disabled = Boolean(option.value && used.has(option.value));
+      if (option.disabled !== disabled) option.disabled = disabled;
+    }
+  }
+
+  function refreshTaskBoardEditor(numbersOnly = false) {
+    document.querySelectorAll(".task-board-stage-editor").forEach((stage, index) => {
       const number = stage.querySelector(".task-board-stage-number");
       if (number) number.placeholder = `任务 ${index + 1}`;
-      const empty = stage.querySelector(".task-board-stage-empty");
-      if (empty) empty.hidden = Boolean(stage.querySelector(".task-board-editor-item"));
-      stage.querySelectorAll("[data-task-item-select] option").forEach((option) => {
-        option.disabled = Boolean(option.value && used.has(option.value));
-      });
+      if (numbersOnly) return;
+      refreshTaskStageItems(stage);
     });
   }
 
@@ -3072,216 +3200,6 @@
       DATA.lessons = oldLessons; DATA.exams = oldExams; saveOpsStore();
       alert(`课程与考试未发布，请重试：${error.message || "网络错误"}`);
     }
-  }
-
-  function renderOpsLessonEditor(item) {
-    const savedDraft = loadLessonDraft();
-    if (!item?.id && savedDraft && savedDraft.optionDefaultsVersion !== 2) {
-      savedDraft.requireConfirmation = true;
-      savedDraft.notify = false;
-    }
-    const data = lessonForEditor(savedDraft ? { ...item, ...savedDraft, id: item?.id || "" } : item);
-    const hasMedia = Boolean(data.mediaUrl);
-    const hasDocument = Boolean(data.document);
-    return `
-      <form class="ops-editor lesson-editor" id="ops-editor">
-        <input type="hidden" id="ops-lesson-group-ids" value="${escapeHtml(JSON.stringify(data.groupIds))}">
-        <input type="hidden" id="ops-lesson-track" value="${escapeHtml(data.track)}">
-        <input type="hidden" id="ops-lesson-access" value="${escapeHtml(data.access)}">
-        <header class="lesson-editor-title">
-          <div><p class="kicker">课程编辑</p><h2>${data.id ? "编辑课程" : "新建课程"}</h2></div>
-          <span class="editor-status">自动保存草稿</span>
-        </header>
-
-        <section class="card editor-section course-basics">
-          <div class="editor-section-head"><div><h3>课程信息</h3></div></div>
-          <label class="editor-field editor-field-main"><span>课程标题</span><input id="ops-lesson-title" value="${escapeHtml(data.title)}" placeholder="例如：门店开市标准流程" autocomplete="off"></label>
-          <label class="editor-field"><span>课程简介</span><textarea id="ops-lesson-summary" placeholder="简要说明课程内容和学习目标">${escapeHtml(data.summary)}</textarea></label>
-          <div class="course-metadata">
-            <label class="editor-field course-format"><span>课程形式</span>
-              <select id="ops-lesson-type">
-                <option value="article" ${data.type === "article" ? "selected" : ""}>图文课程</option>
-                <option value="video" ${data.type === "video" ? "selected" : ""}>视频课程</option>
-                <option value="document" ${data.type === "document" ? "selected" : ""}>文档课程</option>
-              </select>
-            </label>
-
-            <div class="course-group-setting"><span>课程分组</span><button type="button" data-act="editor-course-groups" id="ops-course-group-label">${escapeHtml(data.groupIds.map(courseGroupName).join("、") || "选择或新建")} ›</button></div>
-            <div class="course-duration"><div><span>预计学习</span><output id="ops-lesson-duration-output">约 ${data.minutes} 分钟</output></div><input id="ops-lesson-minutes" type="hidden" value="${data.minutes}"><input id="ops-lesson-video-duration" type="hidden" value="${data.videoDurationSeconds || 0}"><details class="course-duration-details"><summary aria-label="查看学习时长估算依据">详情</summary><p id="ops-lesson-duration-hint">根据正文、视频及关联考试估算</p></details></div>
-
-          </div>
-        </section>
-
-        <section class="card editor-section">
-          <div class="editor-section-head"><span>02</span><div><h3>课程正文</h3><p>编辑内容即为最终效果，按住拖拽手柄可调整顺序</p></div></div>
-          <div class="lesson-block-builder" id="ops-lesson-block-builder">
-            ${data.blocks.map((block, index) => renderLessonBlockItem(block, index)).join("")}
-          </div>
-          <div class="block-add">
-            <p>添加内容</p>
-            <div>
-              <button type="button" data-act="ops-lesson-insert-block" data-block="p"><b>+</b> 正文</button>
-              <button type="button" data-act="ops-lesson-insert-block" data-block="h"><b>+</b> 小标题</button>
-              <button type="button" data-act="ops-lesson-insert-block" data-block="callout"><b>+</b> 重点提示</button>
-              <button type="button" data-act="ops-lesson-insert-block" data-block="lead"><b>+</b> 课程引导</button>
-              <button type="button" data-act="ops-lesson-insert-block" data-block="ul"><b>+</b> 要点清单</button>
-              <button type="button" data-act="ops-lesson-insert-block" data-block="ol"><b>+</b> 操作步骤</button>
-              <button type="button" data-act="ops-lesson-insert-block" data-block="figure"><b>+</b> 课程图示</button>
-              <button type="button" data-act="ops-lesson-insert-block" data-block="table"><b>+</b> 数据表格</button>
-            </div>
-          </div>
-        </section>
-
-        <section class="card editor-section video-editor-section" data-video-panel ${data.type === "video" ? "" : "hidden"}>
-          <div class="editor-section-head"><span>03</span><div><h3>课程视频</h3><p>支持 MP4、MOV、WebM，建议单个文件不超过 200MB</p></div></div>
-          <label class="video-dropzone" for="ops-lesson-media">
-            <span class="video-drop-icon">↑</span>
-            <strong>${hasMedia ? "更换视频" : "选择本地视频"}</strong>
-            <small class="lesson-media-status">${hasMedia ? "当前课程已有视频，可预览或重新上传" : "点击此处选择文件"}</small>
-            <input id="ops-lesson-media" type="file" accept="video/*">
-          </label>
-          <div class="media-preview" ${hasMedia ? "" : "hidden"}>${hasMedia ? `<video src="${escapeHtml(data.mediaUrl)}" controls></video>` : ""}</div>
-          <input type="hidden" id="ops-lesson-media-url" value="${escapeHtml(data.mediaUrl)}">
-          <button type="button" class="remove-media" data-act="ops-lesson-clear-media" ${hasMedia ? "" : "hidden"}>移除当前视频</button>
-        </section>
-
-        <section class="card editor-section document-editor-section" data-document-panel ${data.type === "document" ? "" : "hidden"}>
-          <div class="editor-section-head"><span>03</span><div><h3>课程文档</h3><p>支持 Excel、DOCX、PDF、TXT，单个文件不超过20MB。Excel可切换工作表阅读，PDF保留页面布局。</p></div></div>
-          <label class="document-dropzone" for="ops-lesson-document-file"><strong>${hasDocument ? "更换课程文档" : "上传课程文档"}</strong><input id="ops-lesson-document-file" type="file" accept=".xlsx,.xls,.docx,.pdf,.txt"><span class="document-editor-status">${hasDocument ? escapeHtml(data.document.name) : "选择文件后可立即预览；发布时上传"}</span></label>
-          <input id="ops-lesson-document" type="hidden" value="${escapeHtml(JSON.stringify(data.document))}">
-          <div class="document-course-preview" data-document-preview ${hasDocument ? "" : "hidden"}></div>
-          <button type="button" data-act="ops-lesson-clear-document" ${hasDocument ? "" : "hidden"}>移除文档</button>
-        </section>
-
-        <details class="card editor-section lesson-completion-editor" ${data.requiredExamId ? "open" : ""}>
-          <summary class="lesson-options-summary">完成与通知<span>可选设置</span></summary>
-          <label class="editor-field"><span>衔接考试</span>
-            <select id="ops-lesson-required-exam">
-              <option value="">不关联考试</option>
-              ${DATA.exams.map((exam) => `<option value="${escapeHtml(exam.id)}" ${exam.id === data.requiredExamId ? "selected" : ""}>${escapeHtml(exam.title)} · ${exam.pass} 分通过</option>`).join("")}
-            </select>
-            <small>选择后，员工必须通过这场考试，本教程才会显示为已完成。</small>
-          </label>
-          <div class="publish-options">
-            ${renderPublishToggle("ops-lesson-require-confirmation", data.requireConfirmation, "阅读后需要确认", "不关联考试时，正文末尾显示“确认完成本课”按钮；关闭后阅读即完成")}
-            ${renderPublishToggle("ops-lesson-notify", data.notify, "发送铃铛消息", "发布后进入成员消息列表并显示未读铃铛")}
-          </div>
-        </details>
-
-        <textarea id="ops-lesson-blocks" hidden>${escapeHtml(JSON.stringify(data.blocks))}</textarea>
-        <textarea id="ops-lesson-scenes" hidden>${escapeHtml(JSON.stringify(data.scenes))}</textarea>
-
-        <div class="editor-actions">
-          <button class="ghost" type="button" data-act="ops-cancel" data-section="lessons">取消</button>
-          <button class="primary ao-primary" type="button" data-act="ops-save" data-section="lessons" data-id="${data.id}">${data.id ? "保存修改" : "发布课程"}</button>
-        </div>
-      </form>
-    `;
-  }
-
-  function courseTaskTitles() {
-    const titlesByCourse = new Map();
-    const expand = createTaskExpander();
-    for (const stage of normalizeTaskBoard(DATA.taskBoard).stages) {
-      for (const entry of expand(stage.items)) {
-        if (entry.kind !== "lesson") continue;
-        if (!titlesByCourse.has(entry.id)) titlesByCourse.set(entry.id, []);
-        titlesByCourse.get(entry.id).push(stage.title);
-      }
-    }
-    return titlesByCourse;
-  }
-
-  function renderOpsCourseCards(items, taskTitles) {
-    if (!items.length) return `<p class="empty ops-empty">暂无课程。使用右上角“新建课程”开始创建。</p>`;
-    return items.map(lesson => `
-          <article class="card ops-item-card">
-            <div class="ops-item-main">
-              <div class="ops-item-eyebrow"><span class="ops-tag">${TYPE_LABEL[lesson.type] || lesson.type}</span><span>${minutesLabel(lesson.minutes)}</span></div>
-              <h3>${escapeHtml(lesson.title)}</h3>
-              <div class="ops-meta-list"><span>绑定任务：${escapeHtml(taskTitles.get(lesson.id)?.join("、") || "未绑定")}</span></div>
-              <p>${escapeHtml(lesson.summary)}</p>
-              <div class="ops-meta-list"><span>${escapeHtml(lessonGroupNames(lesson).join("、") || "未分组")}</span><span>${escapeHtml(lessonCompletionLabel(lesson))}</span><span>${lesson.notify !== false ? "发布后提醒" : "静默发布"}</span></div>
-            </div>
-            <div class="ops-item-actions">
-              <button data-act="go" data-hash="#/ops?section=lessons&mode=edit&id=${lesson.id}">编辑</button>
-              <button class="danger-text" data-act="ops-delete" data-section="lessons" data-id="${lesson.id}">删除</button>
-            </div>
-          </article>
-`).join("");
-  }
-
-  function renderOpsLessonList() {
-    const taskTitles = courseTaskTitles();
-    return `
-      <section class="ops-list" aria-label="课程列表">
-        <header class="ops-list-head"><div><h3>全部课程</h3><span>共 ${DATA.lessons.length} 门课程</span></div></header>
-        <section class="card front-safety-starter"><div><strong>前厅安全入门</strong><p>火锅前厅安全手册与20题考试，全部答对通过。</p></div><button type="button" class="primary ao-primary" data-act="ops-front-safety">${lessonById("front-safety-onboarding") ? "查看课程" : "创建课程与考试"}</button></section>
-        ${renderGroupedCourses(DATA.lessons, items => renderOpsCourseCards(items, taskTitles), "ops")}
-      </section>
-    `;
-  }
-
-  function renderOpsExamEditor(item) {
-    const data = examForEditor(item);
-    const questionDrafts = data.questions.length ? data.questions : [emptyExamQuestion(0)];
-    return `
-      <form class="card ops-editor" id="ops-editor">
-        <p class="kicker">${data.id ? "编辑考试" : "新增考试"}</p>
-        <label>标题<input id="ops-exam-title" value="${escapeHtml(data.title)}" placeholder="考试标题"></label>
-        <div class="ops-grid">
-          <label>课程分组
-            <select id="ops-exam-track">
-              ${DATA.tracks.map((track) => `<option value="${track.id}" ${track.id === data.track ? "selected" : ""}>${escapeHtml(track.title)}</option>`).join("")}
-            </select>
-          </label>
-          <label>及格分
-            <input id="ops-exam-pass" type="number" min="1" max="100" value="${data.pass}">
-          </label>
-          <label>时长（分钟）
-            <input id="ops-exam-minutes" type="number" min="1" value="${data.minutes}">
-          </label>
-        </div>
-        <label>简介<textarea id="ops-exam-summary">${escapeHtml(data.summary)}</textarea></label>
-        <fieldset class="publish-options">
-          <legend>消息提醒</legend>
-          ${renderPublishToggle("ops-exam-notify", data.notify, "发送铃铛消息", "发布后进入成员消息列表并显示未读铃铛")}
-        </fieldset>
-        <label>题目
-          <div class="actions">
-            <button type="button" class="ghost" data-act="ops-exam-add-question">新增题目</button>
-          </div>
-          ${renderExamQuestionBuilder(questionDrafts)}
-        </label>
-        <textarea id="ops-exam-questions" hidden>${escapeHtml(JSON.stringify(questionDrafts))}</textarea>
-        <div class="actions">
-          <button class="primary ao-primary" type="button" data-act="ops-save" data-section="exams" data-id="${data.id}">${data.id ? "保存考试" : "发布考试"}</button>
-          <button class="ghost" type="button" data-act="ops-cancel" data-section="exams">取消</button>
-        </div>
-      </form>
-    `;
-  }
-
-  function renderOpsExamList() {
-    return `
-      <section class="ops-list" aria-label="考试列表">
-        <header class="ops-list-head"><div><h3>全部考试</h3><span>共 ${DATA.exams.length} 场考试</span></div></header>
-        ${DATA.exams.length ? DATA.exams.map((exam) => `
-          <article class="card ops-item-card">
-            <div class="ops-item-main">
-              <div class="ops-item-eyebrow"><span class="ops-tag">${exam.pass} 分及格</span><span>${minutesLabel(exam.minutes)}</span></div>
-              <h3>${escapeHtml(exam.title)}</h3>
-              <p>${escapeHtml(exam.summary)}</p>
-              <div class="ops-meta-list"><span>${exam.questions?.length || 0} 道题</span><span>${exam.notify !== false ? "发布后提醒" : "静默发布"}</span></div>
-            </div>
-            <div class="ops-item-actions">
-              <button data-act="go" data-hash="#/ops?section=exams&mode=edit&id=${exam.id}">编辑</button>
-              <button class="danger-text" data-act="ops-delete" data-section="exams" data-id="${exam.id}">删除</button>
-            </div>
-          </article>
-        `).join("") : `<p class="empty ops-empty">暂无考试。使用右上角“新建考试”开始创建。</p>`}
-      </section>
-    `;
   }
 
   function openOpsShortcutPermissions(userId) {
@@ -3335,6 +3253,7 @@
     const expand = createTaskExpander();
     return normalizeTaskBoard(DATA.taskBoard).stages.map(task => ({
       task,
+      selectedIds: new Set(task.audience?.userIds),
       groups: task.items.map(item => {
         const key = taskBoardEntryKey(item.kind, item.id);
         if (!groups.has(key)) {
@@ -3368,7 +3287,7 @@
       }
       return completed.get(entry);
     };
-    return tasks.filter(({ task }) => noticeVisibleTo(task, user)).map(({ task, groups }) => {
+    return tasks.filter(({ task, selectedIds }) => noticeVisibleTo(task, user, selectedIds)).map(({ task, groups }) => {
       const done = groups.filter(group => group.length && group.every(isComplete)).length;
       const total = groups.length;
       return { id: task.id, title: task.title, done, total, complete: total > 0 && done === total };
@@ -3380,16 +3299,35 @@
     return `<section class="staff-task-details"><strong>任务完成情况</strong>${tasks.length ? tasks.map(task => `<div class="staff-task-row"><span>${escapeHtml(task.title)}</span><span>${task.total ? `${task.complete ? "已完成" : "进行中"} · ${task.done}/${task.total}` : "暂无学习内容"}</span></div>`).join("") : `<p>暂无分配任务。</p>`}</section>`;
   }
 
-  function renderOpsStaff() {
+  let staffSummaries;
+  function renderOpsStaff(background = false, content) {
+    // Remote employee records are replaced on updates. Reuse their summaries
+    // across visits until the account, task definitions or directory changes.
+    if (!staffSummaries || staffSummaries.account !== Auth.session.id ||
+        staffSummaries.groups !== DATA.courseGroups || staffSummaries.board !== DATA.taskBoard ||
+        staffSummaries.lessons !== DATA.lessons || staffSummaries.exams !== DATA.exams ||
+        staffSummaries.lessonCount !== DATA.lessons.length || staffSummaries.examCount !== DATA.exams.length ||
+        staffSummaries.directory !== DATA.staffDirectory) {
+      staffSummaries = {
+        account: Auth.session.id, groups: DATA.courseGroups, tasks: prepareStaffTasks(),
+        board: DATA.taskBoard, lessons: DATA.lessons, exams: DATA.exams,
+        lessonCount: DATA.lessons.length, examCount: DATA.exams.length,
+        directory: DATA.staffDirectory, records: new WeakMap()
+      };
+    }
     const people = Auth.list().sort((a, b) => Number(a.access !== "basic") - Number(b.access !== "basic") || a.name.localeCompare(b.name, "zh"));
     const pending = people.filter((user) => user.access === "basic" && user.role !== "manager").length;
-    const tasksByStage = prepareStaffTasks();
+    const tasksByStage = staffSummaries.tasks;
     const total = DATA.lessons.length + DATA.exams.length;
     const memberData = people.map((user) => {
       const cached = user.id === Auth.session.id
         ? { progress: state.progress, lastSeenAt: Number(state.progress.lastSeenAt) || Date.now(), available: true }
         : StaffProgress.rows.get(user.id);
       if (!cached) return { user, loading: true };
+      const previous = staffSummaries.records.get(cached);
+      if (previous && previous.role === user.role && previous.access === user.access) {
+        return { ...previous, user, summary: previous };
+      }
       const progress = cached.progress;
       const pendingLessons = DATA.lessons.filter(lesson => !lessonCompletedForProgress(lesson, progress));
       const lessonDone = DATA.lessons.length - pendingLessons.length;
@@ -3400,7 +3338,19 @@
       });
       const percent = total ? Math.round(((lessonDone + examDone.length) / total) * 100) : 0;
       const lastSeenAt = Number(progress.lastSeenAt) || cached.lastSeenAt || 0;
-      return { user, progress, lessonDone, pendingLessons, examDone, percent, lastSeenAt, available: cached.available };
+      const passedExamIds = new Set(examDone.map(exam => exam.id));
+      const pendingExams = DATA.exams.filter(exam => !passedExamIds.has(exam.id));
+      const tasks = staffTaskProgress(user, progress, tasksByStage);
+      const summary = {
+        role: user.role, access: user.access, progress, lessonDone, examDone, percent,
+        lastSeenAt, available: cached.available, tasks,
+        pendingCount: pendingLessons.length + pendingExams.length,
+        hasLessons: pendingLessons.length > 0, hasExams: pendingExams.length > 0,
+        lessonTitles: pendingLessons.map(lesson => escapeHtml(lesson.title)).join("、"),
+        examTitles: pendingExams.map(exam => escapeHtml(exam.title)).join("、")
+      };
+      staffSummaries.records.set(cached, summary);
+      return { ...summary, user, summary };
     });
     const completeValues = memberData.filter((item) => !item.loading).map((item) => item.percent);
     const average = completeValues.length ? Math.round(completeValues.reduce((sum, value) => sum + value, 0) / completeValues.length) : 0;
@@ -3418,7 +3368,86 @@
       const date = new Date(value);
       return Number.isNaN(date.getTime()) ? date.toLocaleString("zh-CN") : seenDate.format(date);
     };
-    return `
+    const cards = memberData.map((item) => {
+      const user = item.user;
+      const isOnline = item.lastSeenAt && Date.now() - item.lastSeenAt < 90000;
+      const card = item.summary?.card;
+      if (card && card.name === user.name && card.id === user.id &&
+          card.approvedBy === user.approvedBy && card.isOnline === isOnline &&
+          card.sessionId === Auth.session.id) return card.html;
+      const shortcutButton = user.role === "manager" ? '<p class="muted">快捷功能全部可用</p>' : `<button data-act="ops-shortcut-permissions" data-id="${escapeHtml(user.id)}">快捷权限</button>`;
+      if (item.loading) return `
+        <article class="staff-member is-loading" data-sync-key="${escapeHtml(user.id)}">
+          <div class="staff-member-head"><span class="staff-avatar">${escapeHtml(user.name.slice(0, 1))}</span><div><strong>${escapeHtml(user.name)}</strong><small>正在读取学习数据...</small></div></div>
+          <div class="staff-loading-line"></div>
+          <details class="staff-detail"><summary>查看明细</summary><div class="staff-detail-body"><div class="tools staff-actions">${renderStaffGroupEditor(user)}</div></div></details>
+        </article>`;
+      const { tasks } = item;
+      const completedTasks = tasks.filter(task => task.complete).length;
+      const html = `
+        <article class="staff-member ${user.access === "blocked" ? "is-blocked" : ""}" data-sync-key="${escapeHtml(user.id)}">
+          <div class="staff-member-head">
+            <span class="staff-avatar">${escapeHtml(user.name.slice(0, 1))}</span>
+            <div class="staff-identity">
+              <div><strong>${escapeHtml(user.name)}</strong><span class="staff-role" data-staff-role>${escapeHtml(staffIdentityLabel(user))}</span></div>
+              <small><i class="staff-presence ${isOnline ? "on" : ""}"></i>${isOnline ? "当前在线" : `最后在线 ${formatSeen(item.lastSeenAt)}`}</small>
+            </div>
+            <div class="staff-percent" style="--percent:${item.percent * 3.6}deg"><b>${item.percent}%</b><span>完成度</span></div>
+          </div>
+          <div class="staff-progress-track"><i style="width:${item.percent}%"></i></div>
+          <div class="staff-metrics staff-metrics-with-tasks">
+            <div><b>${item.available === false ? "—" : tasks.length ? `${completedTasks}<small> / ${tasks.length}</small>` : "—"}</b><span>${item.available === false ? "任务记录暂不可用" : tasks.length ? "已完成任务" : "暂无分配任务"}</span></div>
+            <div><b>${item.lessonDone}<small> / ${DATA.lessons.length}</small></b><span>完成课程</span></div>
+            <div><b>${item.examDone.length}<small> / ${DATA.exams.length}</small></b><span>通过考试</span></div>
+            <div><b>${formatDuration(item.progress.onlineSeconds)}</b><span>累计在线学习</span></div>
+          </div>
+          <details class="staff-detail">
+            <summary>查看明细 <span>${item.pendingCount ? `${item.pendingCount} 项待完成` : "已全部完成"}</span></summary>
+            <div class="staff-detail-body">
+              ${renderStaffTaskProgress(tasks, item.available !== false)}
+              <section><strong>待学习课程</strong><p>${item.hasLessons ? item.lessonTitles : "课程已全部完成"}</p></section>
+              <section><strong>待通过考试</strong><p>${item.hasExams ? item.examTitles : "考试已全部通过"}</p></section>
+              <section><strong>账号权限</strong><p>${staffAccessLabel(user)}${user.approvedBy ? ` · 由 ${escapeHtml(user.approvedBy)} 授权` : ""}</p></section>
+              <div class="tools staff-actions">
+                ${shortcutButton}
+                ${renderStaffGroupEditor(user)}
+                ${user.access !== "full" && user.access !== "blocked" ? `<button data-act="ops-staff-auth" data-id="${user.id}" data-access="full">开放全部学习内容</button>` : ""}
+                ${user.access === "full" && user.id !== Auth.session.id ? `<button data-act="ops-staff-auth" data-id="${user.id}" data-access="basic">改为基础权限</button>` : ""}
+                ${user.access !== "blocked" && user.id !== Auth.session.id ? `<button data-act="ops-staff-auth" data-id="${user.id}" data-access="blocked">停用账号</button>` : ""}
+                ${user.access === "blocked" ? `<button data-act="ops-staff-auth" data-id="${user.id}" data-access="basic">恢复账号</button>` : ""}
+              </div>
+            </div>
+          </details>
+        </article>`;
+      item.summary.card = {
+        name: user.name, id: user.id, approvedBy: user.approvedBy,
+        isOnline, sessionId: Auth.session.id, html
+      };
+      return html;
+    });
+    const previousCards = staffSummaries.cards;
+    staffSummaries.cards = cards;
+    const list = content?.querySelector(".staff-list");
+    const counts = content?.querySelectorAll(".staff-counts b");
+    if (list && counts.length === 4 && previousCards?.length === cards.length &&
+        list.children.length === cards.length && memberData.every((item, i) => list.children[i].dataset.syncKey === item.user.id)) {
+      const stable = window.AcademyStableView;
+      stable.preserveScroll(content, () => {
+        const values = [people.length, pending, onlineNow, `${average}%`];
+        counts.forEach((node, i) => {
+          if (node.textContent !== String(values[i])) node.textContent = values[i];
+        });
+        counts[1].parentElement.classList.toggle("hot", pending > 0);
+        cards.forEach((html, i) => {
+          if (html === previousCards[i]) return;
+          const template = document.createElement("template");
+          template.innerHTML = html;
+          stable.patchRow(list.children[i], template.content.firstElementChild);
+        });
+      });
+      return;
+    }
+    const html = `
       <div class="staff-toolbar">
         <label>岗位<select data-staff-filter="department" aria-label="按岗位筛选员工"><option value="">全部岗位</option>${staffRoles().map(role => `<option value="${escapeHtml(role.id)}">${escapeHtml(role.name)}</option>`).join("")}<option value="unset">未设置</option></select></label>
         <label>用工类型<select data-staff-filter="employment" aria-label="按用工类型筛选员工"><option value="">全部类型</option><option value="full">全职</option><option value="part">兼职</option><option value="unset">未设置</option></select></label>
@@ -3435,64 +3464,41 @@
         <div><strong>成员</strong><span>${people.length} 人</span></div>
       </div>
       <div class="staff-list">
-        ${memberData.map((item) => {
-          const user = item.user;
-          const shortcutButton = user.role === "manager" ? '<p class="muted">快捷功能全部可用</p>' : `<button data-act="ops-shortcut-permissions" data-id="${escapeHtml(user.id)}">快捷权限</button>`;
-          if (item.loading) return `
-            <article class="staff-member is-loading" data-sync-key="${escapeHtml(user.id)}">
-              <div class="staff-member-head"><span class="staff-avatar">${escapeHtml(user.name.slice(0, 1))}</span><div><strong>${escapeHtml(user.name)}</strong><small>正在读取学习数据...</small></div></div>
-              <div class="staff-loading-line"></div>
-              <details class="staff-detail"><summary>查看明细</summary><div class="staff-detail-body"><div class="tools staff-actions">${renderStaffGroupEditor(user)}</div></div></details>
-            </article>`;
-          const tasks = staffTaskProgress(user, item.progress, tasksByStage);
-          const completedTasks = tasks.filter(task => task.complete).length;
-          const isOnline = item.lastSeenAt && Date.now() - item.lastSeenAt < 90000;
-          const { pendingLessons } = item;
-          const passedExamIds = new Set(item.examDone.map((exam) => exam.id));
-          const pendingExams = DATA.exams.filter((exam) => !passedExamIds.has(exam.id));
-          return `
-            <article class="staff-member ${user.access === "blocked" ? "is-blocked" : ""}" data-sync-key="${escapeHtml(user.id)}">
-              <div class="staff-member-head">
-                <span class="staff-avatar">${escapeHtml(user.name.slice(0, 1))}</span>
-                <div class="staff-identity">
-                  <div><strong>${escapeHtml(user.name)}</strong><span class="staff-role" data-staff-role>${escapeHtml(staffIdentityLabel(user))}</span></div>
-                  <small><i class="staff-presence ${isOnline ? "on" : ""}"></i>${isOnline ? "当前在线" : `最后在线 ${formatSeen(item.lastSeenAt)}`}</small>
-                </div>
-                <div class="staff-percent" style="--percent:${item.percent * 3.6}deg"><b>${item.percent}%</b><span>完成度</span></div>
-              </div>
-              <div class="staff-progress-track"><i style="width:${item.percent}%"></i></div>
-              <div class="staff-metrics staff-metrics-with-tasks">
-                <div><b>${item.available === false ? "—" : tasks.length ? `${completedTasks}<small> / ${tasks.length}</small>` : "—"}</b><span>${item.available === false ? "任务记录暂不可用" : tasks.length ? "已完成任务" : "暂无分配任务"}</span></div>
-                <div><b>${item.lessonDone}<small> / ${DATA.lessons.length}</small></b><span>完成课程</span></div>
-                <div><b>${item.examDone.length}<small> / ${DATA.exams.length}</small></b><span>通过考试</span></div>
-                <div><b>${formatDuration(item.progress.onlineSeconds)}</b><span>累计在线学习</span></div>
-              </div>
-              <details class="staff-detail">
-                <summary>查看明细 <span>${pendingLessons.length + pendingExams.length ? `${pendingLessons.length + pendingExams.length} 项待完成` : "已全部完成"}</span></summary>
-                <div class="staff-detail-body">
-                  ${renderStaffTaskProgress(tasks, item.available !== false)}
-                  <section><strong>待学习课程</strong><p>${pendingLessons.length ? pendingLessons.map((lesson) => escapeHtml(lesson.title)).join("、") : "课程已全部完成"}</p></section>
-                  <section><strong>待通过考试</strong><p>${pendingExams.length ? pendingExams.map((exam) => escapeHtml(exam.title)).join("、") : "考试已全部通过"}</p></section>
-                  <section><strong>账号权限</strong><p>${staffAccessLabel(user)}${user.approvedBy ? ` · 由 ${escapeHtml(user.approvedBy)} 授权` : ""}</p></section>
-                  <div class="tools staff-actions">
-                    ${shortcutButton}
-                    ${renderStaffGroupEditor(user)}
-                    ${user.access !== "full" && user.access !== "blocked" ? `<button data-act="ops-staff-auth" data-id="${user.id}" data-access="full">开放全部学习内容</button>` : ""}
-                    ${user.access === "full" && user.id !== Auth.session.id ? `<button data-act="ops-staff-auth" data-id="${user.id}" data-access="basic">改为基础权限</button>` : ""}
-                    ${user.access !== "blocked" && user.id !== Auth.session.id ? `<button data-act="ops-staff-auth" data-id="${user.id}" data-access="blocked">停用账号</button>` : ""}
-                    ${user.access === "blocked" ? `<button data-act="ops-staff-auth" data-id="${user.id}" data-access="basic">恢复账号</button>` : ""}
-                  </div>
-                </div>
-              </details>
-            </article>`;
-        }).join("")}
+        ${cards.join("")}
       </div>
       <p data-staff-filter-empty class="empty" hidden>没有符合此分组的员工。</p>
     `;
+    if (content) window.AcademyStableView.html(content, html);
+    return html;
   }
 
-  let adminStylesReady = false;
-  function renderOps() {
+  function renderOpsContent(route) {
+    const editing = route.mode === "edit";
+    const creating = route.mode === "add";
+    switch (route.section) {
+      case "lessons":
+        if (creating) return opsViews.renderOpsLessonEditor(null);
+        if (editing) return opsViews.renderOpsLessonEditor(DATA.lessons.find(item => item.id === route.id));
+        return opsViews.renderOpsLessonList();
+      case "exams":
+        if (creating) return opsViews.renderOpsExamEditor(null);
+        if (editing) return opsViews.renderOpsExamEditor(DATA.exams.find(item => item.id === route.id));
+        return opsViews.renderOpsExamList();
+      case "notices":
+        if (creating) return opsViews.renderOpsNoticeEditor(null);
+        if (editing) return opsViews.renderOpsNoticeEditor(DATA.notices.find(item => item.id === route.id));
+        return opsViews.renderOpsNoticeList();
+      case "layout": return HomeLayout.editorHTML();
+      case "tasks": return renderOpsTaskBoard();
+      case "status": return window.AcademyDailyStatus.editorHTML();
+      case "staff": return renderOpsStaff();
+      case "security": return '<div id="security-events-root"></div>';
+      default: return "";
+    }
+  }
+
+  let opsViews;
+  function renderOps(initialEvents) {
     if (!Auth.isManager(Auth.session)) {
       setTop("权限不足", true);
       setTab("me");
@@ -3505,14 +3511,33 @@
       `;
       return;
     }
-    if (!adminStylesReady) {
+    const route = currentOpsRoute();
+    const people = initialPeople === Auth.peoplePending ? initialPeople : null;
+    // Once the roster is ready, fetch progress alongside the admin stylesheet.
+    if (route.section === "staff" && !people) StaffProgress.load();
+    if (route.section === "security" && Auth.loginEvents && initialEvents?.session !== Auth.session) {
+      // Keep the initial request scoped to this visit and the verified manager.
+      const request = Auth.loginEvents({ account: "", event: "", before: null });
+      request.catch(() => {});
+      initialEvents = { session: Auth.session, request };
+      loadSecurity().catch(() => {});
+    }
+    if (route.section === "lessons" && ["add", "edit"].includes(route.mode)) {
+      loadAsset("documentStyles").catch(() => {});
+    }
+    if (!opsViews) {
       setTop("运营事务", true);
       setTab("me");
       view().innerHTML = '<div class="card"><p role="status">正在加载运营事务…</p></div>';
       const pending = view().firstElementChild;
-      loadAsset("adminStyles").then(() => {
-        adminStylesReady = true;
-        if (pending.isConnected && state.route.name === "ops") renderOps();
+      Promise.all([loadAsset("opsLayout"), loadAsset("adminStyles"), loadAsset("opsViews")]).then(() => {
+        opsViews = window.createAcademyOpsViews({
+          DATA, Auth, TYPE_LABEL, svgIcon, coerceNumber, coerceString, normalizeTrack, normalizeLessonGroupIds,
+          normalizeLessonType, defaultBlocks, normalizeNoticeAudience, lessonById, examById, escapeHtml, renderDateLabel,
+          emptyExamQuestion, renderExamQuestionItem, loadLessonDraft, renderLessonBlockItem, noticeAudienceLabel,
+          createTaskExpander, normalizeTaskBoard, minutesLabel, lessonGroupNames, renderGroupedCourses
+        });
+        if (pending.isConnected && state.route.name === "ops") renderOps(initialEvents);
       }).catch(() => {
         if (!pending.isConnected) return;
         pending.innerHTML = '<p>暂时无法加载运营事务。</p><button type="button">重新加载</button>';
@@ -3520,8 +3545,6 @@
       });
       return;
     }
-    const route = currentOpsRoute();
-    const people = initialPeople === Auth.peoplePending ? initialPeople : null;
     if (people && ["staff", "notices", "tasks"].includes(route.section)) {
       setTop("运营事务", true);
       setTab("me");
@@ -3568,28 +3591,8 @@
     };
     setTop("运营事务", true);
     setTab("me");
-    const editId = route.mode === "edit" ? route.id : "";
     const active = route.section;
-    const editLesson = editId && active === "lessons" ? DATA.lessons.find((item) => item.id === editId) : null;
-    const editExam = editId && active === "exams" ? DATA.exams.find((item) => item.id === editId) : null;
-    const editNotice = editId && active === "notices" ? DATA.notices.find((item) => item.id === editId) : null;
-    const listMap = {
-      layout: active === "layout" ? HomeLayout.editorHTML() : "",
-      lessons: active === "lessons" ? (route.mode === "edit" ? renderOpsLessonEditor(editLesson) : renderOpsLessonList()) : "",
-      exams: active === "exams" ? (route.mode === "edit" ? renderOpsExamEditor(editExam) : renderOpsExamList()) : "",
-      notices: active === "notices" ? (route.mode === "edit" ? renderOpsNoticeEditor(editNotice) : renderOpsNoticeList()) : "",
-      tasks: active === "tasks" ? renderOpsTaskBoard() : "",
-      status: active === "status" ? window.AcademyDailyStatus.editorHTML() : "",
-      staff: active === "staff" ? renderOpsStaff() : "",
-      security: active === "security" ? '<div id="security-events-root"></div>' : ""
-    };
-    const content = route.mode === "add"
-      ? (active === "lessons" ? renderOpsLessonEditor(null)
-        : active === "exams" ? renderOpsExamEditor(null)
-        : active === "notices" ? renderOpsNoticeEditor(null)
-        : listMap[active])
-      : listMap[active];
-
+    const content = renderOpsContent(route);
     const isEditing = route.mode === "add" || route.mode === "edit";
     view().innerHTML = `
       <div class="ops-shell">
@@ -3598,7 +3601,7 @@
             <span>AO</span>
             <div><strong>运营工作台</strong></div>
           </div>
-          ${renderOpsTabs(active)}
+          ${opsViews.renderOpsTabs(active)}
           <div class="ops-account"><span>${escapeHtml((Auth.session.name || "店长").slice(0, 1))}</span><div><strong>${escapeHtml(Auth.session.name || "店长")}</strong><small>店长账号</small></div></div>
         </aside>
         <main class="ops-workspace ${isEditing ? "is-editing" : ""} ${active === "staff" ? "is-staff" : ""}">
@@ -3613,8 +3616,8 @@
       </div>
     `;
     if (isEditing && active === "lessons") {
-      loadAsset("documentStyles").catch(() => {});
       resizeLessonEditorFields(view());
+      updateLessonDuration();
       const doc = readDocumentEditor();
       if (doc) window.AcademyDocuments.mount(view().querySelector('[data-document-preview]'), doc);
     }
@@ -3631,7 +3634,10 @@
       const mount = () => {
         root.innerHTML = '<p role="status">正在加载登录记录…</p>';
         loadSecurity().then(() => {
-          if (root.isConnected && Auth.isManager(Auth.session)) window.AcademySecurity.mountEvents(root, Auth);
+          if (!root.isConnected || !Auth.isManager(Auth.session)) return;
+          const request = initialEvents?.session === Auth.session ? initialEvents.request : undefined;
+          initialEvents = null;
+          window.AcademySecurity.mountEvents(root, Auth, request);
         }).catch(() => {
           if (!root.isConnected) return;
           root.innerHTML = '<p>暂时无法加载登录记录。</p><button type="button">重新加载</button>';
@@ -3642,7 +3648,6 @@
       view().querySelector('.ops-subtabs [aria-current="page"]')?.scrollIntoView({block:'nearest',inline:'center'});
     }
     if (active === "staff") {
-      StaffProgress.load();
       view().querySelector("[data-staff-refresh]")?.addEventListener("click", (event) => {
         event.currentTarget.disabled = true;
         event.currentTarget.textContent = "刷新中...";
@@ -3655,10 +3660,11 @@
     const lesson = lessonById(id);
     if (!lesson) return go("#/home");
     if (!Gate.canLesson(lesson)) return renderLocked(lesson.title);
-    markPublishedContentRead("lesson", lesson);
+    const read = recordPublishedContentRead("lesson", lesson);
     state.progress.last = { type: "lesson", id };
-    save();
     touchStreak();
+    save();
+    if (read) updateNotificationButton();
     if (["article", "document"].includes(lesson.type)) return renderArticle(lesson);
     if (lesson.type === "video") return startVideo(lesson);
     return go("#/learn");
@@ -3693,23 +3699,35 @@
     return `<footer class="lesson-completion-panel is-auto" data-auto-complete role="status" aria-live="polite"><div><strong>${unlocked ? "阅读到末尾后自动完成" : "看完视频后自动完成"}</strong></div><i aria-hidden="true"></i></footer>`;
   }
 
+  let stopArticleCompletion;
+
   function bindArticleAutoCompletion(lesson) {
+    stopArticleCompletion?.();
     const panel = view().querySelector("[data-auto-complete]");
     if (!panel || isDone(lesson.id)) return;
+    let frame = 0;
+    const check = () => {
+      if (!frame) frame = requestAnimationFrame(finish);
+    };
+    stopArticleCompletion = () => {
+      window.removeEventListener("scroll", check);
+      if (frame) cancelAnimationFrame(frame);
+      stopArticleCompletion = null;
+    };
     const finish = () => {
+      frame = 0;
       if (!panel.isConnected || state.route.name !== "lesson" || state.route.id !== lesson.id) {
-        window.removeEventListener("scroll", check);
+        stopArticleCompletion();
         return;
       }
       if (panel.getBoundingClientRect().bottom > window.innerHeight + 24) return;
-      window.removeEventListener("scroll", check);
+      stopArticleCompletion();
       completeLesson(lesson.id);
       panel.classList.add("is-done");
       panel.innerHTML = `<div><strong>本课已完成</strong></div><span class="lesson-complete-check" aria-hidden="true">✓</span>`;
     };
-    const check = () => requestAnimationFrame(finish);
     window.addEventListener("scroll", check, { passive: true });
-    requestAnimationFrame(finish);
+    check();
   }
 
   function lessonGroupDetails(lesson) {
@@ -3816,12 +3834,18 @@
   }
 
   function startVideo(lesson) {
+    loadAsset("videoStyles").catch(() => {});
+    if (!window.attachAcademyVideoRecovery) {
+      loadAsset("videoRecovery").then(() => {
+        window.attachAcademyVideoRecovery?.(document.getElementById("lesson-video"));
+      }).catch(() => {});
+    }
     state.video = { id: lesson.id, t: 0, duration: 0, playing: false, speed: 1, watchedToEnd: isDone(lesson.id) };
     renderVideo();
   }
 
-  function updateLessonVideoUi(video) {
-    if (!state.video || !video) return;
+  function updateLessonVideoUi(video, controls) {
+    if (!state.video || !video.isConnected) return;
     const duration = Number.isFinite(video.duration) ? video.duration : 0;
     const current = Number.isFinite(video.currentTime) ? video.currentTime : 0;
     const progress = duration ? Math.min(100, (current / duration) * 100) : 0;
@@ -3829,24 +3853,23 @@
     state.video.duration = duration;
     state.video.playing = !video.paused && !video.ended;
 
-    const player = video.closest(".video-course");
-    const fill = player?.querySelector(".video-timeline > i");
-    const time = player?.querySelector(".video-time");
-    const durationMeta = player?.querySelector("[data-video-duration]");
-    const status = player?.querySelector("[data-video-status]");
-    const toggle = player?.querySelector('[data-act="video-toggle"]');
-    const complete = player?.querySelector('[data-act="complete"], [data-act="lesson-exam"]');
-    if (fill) fill.style.width = `${progress}%`;
-    if (time) time.textContent = `${videoTimeLabel(current)} / ${videoTimeLabel(duration)}`;
-    if (durationMeta) durationMeta.textContent = duration ? `实际时长 ${videoTimeLabel(duration)}` : "正在读取视频";
-    if (status) status.textContent = state.video.watchedToEnd ? "已看完" : current > 0 ? `已观看 ${Math.floor(progress)}%` : "尚未开始";
-    if (toggle) toggle.textContent = state.video.playing ? "暂停" : current > 0 && !video.ended ? "继续" : "播放";
+    const { fill, time, durationMeta, status, toggle, complete } = controls;
+    const setText = (element, text) => {
+      if (element && element.textContent !== text) element.textContent = text;
+    };
+    const durationLabel = videoTimeLabel(duration);
+    if (fill && fill.style.width !== `${progress}%`) fill.style.width = `${progress}%`;
+    setText(time, `${videoTimeLabel(current)} / ${durationLabel}`);
+    setText(durationMeta, duration ? `实际时长 ${durationLabel}` : "正在读取视频");
+    setText(status, state.video.watchedToEnd ? "已看完" : current > 0 ? `已观看 ${Math.floor(progress)}%` : "尚未开始");
+    setText(toggle, state.video.playing ? "暂停" : current > 0 && !video.ended ? "继续" : "播放");
     if (complete) {
-      const unlocked = state.video.watchedToEnd || isDone(state.video.id);
-      complete.disabled = !unlocked;
-      if (!isDone(state.video.id)) {
-        if (lessonById(state.video.id)?.requiredExamId) complete.textContent = unlocked ? "参加考试" : "看完视频后参加考试";
-        else complete.textContent = unlocked ? "确认完成本课" : "看完视频后可确认";
+      const done = isDone(state.video.id);
+      const unlocked = state.video.watchedToEnd || done;
+      if (complete.disabled === unlocked) complete.disabled = !unlocked;
+      if (!done) {
+        if (lessonById(state.video.id)?.requiredExamId) setText(complete, unlocked ? "参加考试" : "看完视频后参加考试");
+        else setText(complete, unlocked ? "确认完成本课" : "看完视频后可确认");
       }
     }
   }
@@ -3870,7 +3893,15 @@
     const video = document.getElementById("lesson-video");
     if (!video || !state.video) return;
     video.playbackRate = state.video.speed;
-    const update = () => updateLessonVideoUi(video);
+    const player = video.closest(".video-course");
+    const fill = player?.querySelector(".video-timeline > i");
+    const time = player?.querySelector(".video-time");
+    const durationMeta = player?.querySelector("[data-video-duration]");
+    const status = player?.querySelector("[data-video-status]");
+    const toggle = player?.querySelector('[data-act="video-toggle"]');
+    const complete = player?.querySelector('[data-act="complete"], [data-act="lesson-exam"]');
+    const controls = { fill, time, durationMeta, status, toggle, complete };
+    const update = () => updateLessonVideoUi(video, controls);
     const fitAndUpdate = () => {
       fitLessonVideoToSquare(video);
       update();
@@ -3884,6 +3915,7 @@
     video.addEventListener("pause", update);
     video.addEventListener("ratechange", update);
     video.addEventListener("ended", () => {
+      if (!video.isConnected || !state.video) return;
       state.video.watchedToEnd = true;
       state.video.playing = false;
       const lesson = lessonById(state.video.id);
@@ -3895,7 +3927,6 @@
       update();
     });
     video.addEventListener("error", () => {
-      const status = video.closest(".video-course")?.querySelector("[data-video-status]");
       if (status) status.textContent = "视频加载失败，请检查网络";
     });
     fitAndUpdate();
@@ -3904,6 +3935,7 @@
   function renderVideo() {
     const lesson = lessonById(state.video.id);
     const source = lessonVideoSource(lesson);
+    const initialSource = source && (window.academyInitialVideoSource?.(source) || source);
     const done = isDone(lesson.id);
     const unlocked = state.video.watchedToEnd || done;
     setTop(lesson.title, true);
@@ -3918,7 +3950,7 @@
 
         <section class="video-player-card">
           <div class="video-frame">
-            ${source ? `<video id="lesson-video" src="${escapeHtml(source)}" controls playsinline preload="metadata"></video>` : `<div class="video-empty"><strong>暂时无法播放</strong><span>请稍后再试。</span></div>`}
+            ${source ? `<video id="lesson-video" src="${escapeHtml(initialSource)}" data-original-source="${escapeHtml(source)}" controls playsinline preload="metadata"></video>` : `<div class="video-empty"><strong>暂时无法播放</strong><span>请稍后再试。</span></div>`}
           </div>
           ${source ? `
           <div class="video-playback">
@@ -3948,6 +3980,7 @@
       </article>
     `;
     bindLessonVideo();
+    window.attachAcademyVideoRecovery?.(document.getElementById("lesson-video"));
   }
 
   function renderExamHistory(exam, activeAt = 0) {
@@ -4006,14 +4039,17 @@
       return go("#/exams");
     }
     if (!confirmed) return renderExamIntro(exam);
+    // Fetch the celebration during the exam so a passing result can use it immediately.
+    loadAsset("passStar").catch(() => {});
     state.exam = {
       id,
       index: 0,
       answers: {},
       remaining: exam.minutes * 60,
       submitted: false,
-      last: performance.now()
+      deadline: performance.now() + exam.minutes * 60000
     };
+    updateExamClock();
     renderExam();
   }
 
@@ -4022,26 +4058,21 @@
     return exam.questions[state.exam.index];
   }
 
-  function selectedSet(question) {
+  function optionSelected(question, index) {
     const value = state.exam.answers[question.id];
-    if (question.type === "multi") return new Set(value || []);
-    if (value === undefined) return new Set();
-    return new Set([value]);
+    if (question.type === "multi") return value?.includes(index) || false;
+    if (question.type === "judge") return value === (index === 0);
+    return value === index;
   }
 
   function renderExam() {
     const exam = examById(state.exam.id);
     const q = currentQuestion();
-    const selected = selectedSet(q);
+    state.exam.renderedQuestion = q;
     const mm = String(Math.floor(state.exam.remaining / 60)).padStart(2, "0");
     const ss = String(state.exam.remaining % 60).padStart(2, "0");
     setTop(exam.title, true);
     const options = q.type === "judge" ? ["正确", "错误"] : q.options;
-    const picked = (i) => {
-      if (q.type === "multi") return selected.has(i);
-      if (q.type === "judge") return (state.exam.answers[q.id] === true && i === 0) || (state.exam.answers[q.id] === false && i === 1);
-      return selected.has(i);
-    };
     view().innerHTML = `
       <div class="exam-top">
         <span>${state.exam.index + 1} / ${exam.questions.length}${q.type === "multi" ? " · 多选" : ""}</span>
@@ -4051,7 +4082,7 @@
       <h2 class="stem">${escapeHtml(q.stem)}</h2>
       <div>
         ${options.map((opt, i) => `
-          <button class="opt ${picked(i) ? "on" : ""}" data-act="pick" data-index="${i}">
+          <button class="opt ${optionSelected(q, i) ? "on" : ""}" data-act="pick" data-index="${i}">
             <i>${LETTERS[i]}</i><span>${escapeHtml(opt)}</span>
           </button>`).join("")}
       </div>
@@ -4064,15 +4095,16 @@
 
   function judgeAnswer(question, value) {
     if (question.type === "multi") {
-      const a = (value || []).slice().sort().join(",");
-      const b = question.answer.slice().sort().join(",");
-      return a === b;
+      // The picker stores unique numeric indexes. Legacy answers may use strings.
+      const selected = value || [];
+      if (selected.length !== question.answer.length) return false;
+      return selected.every(index => question.answer.some(answer => String(answer) === String(index)));
     }
-    if (question.type === "judge") return value === question.answer;
     return value === question.answer;
   }
 
   function gradeExam() {
+    clearTimeout(examTimer);
     const exam = examById(state.exam.id);
     let correct = 0;
     const wrong = [];
@@ -4086,18 +4118,24 @@
     const logs = state.progress.examHistory[exam.id] || [];
     logs.unshift(record);
     state.progress.examHistory[exam.id] = logs.slice(0, 8);
-    const map = new Map(state.progress.wrong.map((item) => [item.id, item]));
-    wrong.forEach((item) => map.set(item.id, item));
-    if (score >= exam.pass) {
-      wrong.forEach((item) => map.delete(item.id));
-      DATA.lessons
-        .filter((lesson) => lesson.requiredExamId === exam.id)
-        .forEach((lesson) => {
-          if (!state.progress.completed[lesson.id]) state.progress.completed[lesson.id] = record.at;
-        });
+    const pass = score >= exam.pass;
+    if (wrong.length) {
+      const map = new Map();
+      for (const item of state.progress.wrong) map.set(item.id, item);
+      for (const item of wrong) {
+        if (pass) map.delete(item.id);
+        else map.set(item.id, item);
+      }
+      state.progress.wrong = Array.from(map.values());
     }
-    state.progress.wrong = Array.from(map.values());
-    state.exam.result = { score, correct, total: exam.questions.length, pass: score >= exam.pass, wrong, at: record.at };
+    if (pass) {
+      for (const lesson of DATA.lessons) {
+        if (lesson.requiredExamId === exam.id && !state.progress.completed[lesson.id]) {
+          state.progress.completed[lesson.id] = record.at;
+        }
+      }
+    }
+    state.exam.result = { score, correct, total: exam.questions.length, pass, wrong, at: record.at };
     touchStreak();
     save();
     updateNotificationButton();
@@ -4116,6 +4154,7 @@
     const best = bestScore(exam.id);
     const score = result?.score ?? best;
     const pass = score >= exam.pass;
+    if (pass) loadAsset("passStar").catch(() => {});
     const celebrationToken = result?.at ? `${exam.id}:${result.at}` : "";
     let playCelebrationIntro = false;
     if (pass && currentResult && !state.route.at && celebrationToken) {
@@ -4332,7 +4371,10 @@
     } else {
       state.exam.answers[q.id] = i;
     }
-    renderExam();
+    if (state.exam.renderedQuestion !== q) return renderExam();
+    for (const option of view().querySelectorAll('[data-act="pick"]')) {
+      option.classList.toggle("on", optionSelected(q, Number(option.dataset.index)));
+    }
   }
 
   function renderNotice(id) {
@@ -4361,19 +4403,36 @@
       </article>`;
   }
 
+  const messagePreviews = new WeakMap();
+
+  function messagePreview(item) {
+    const saved = messagePreviews.get(item.source);
+    if (saved?.detail === item.detail) return saved.html;
+    const html = renderNoticePreview(item.detail);
+    messagePreviews.set(item.source, { detail: item.detail, html });
+    return html;
+  }
+
   function renderMessages() {
     setTop("消息通知", true);
     setTab("home");
-    const box = inbox();
-    const messages = box.notices;
-    view().innerHTML = `
-      <div class="sec-title"><h3>发布消息</h3><span>${box.unreadNotices.length} 条未读</span></div>
-      ${messages.length ? messages.map((item) => `
-        <button class="card notice ${messageUnread(item) ? "unread-message" : "read-message"} ${item.tone === "urgent" ? "urgent" : ""}" data-act="${item.act}" data-message-key="${escapeHtml(item.key)}" ${item.id ? `data-id="${item.id}"` : ""} ${item.hash ? `data-hash="${item.hash}"` : ""}>
-          <div class="kicker">${messageUnread(item) ? `<span class="message-alarm">${svgIcon("bell")}</span>` : ""}${escapeHtml(item.kicker)}<time>${renderDateLabel(item.createdAt)}</time></div>
+    const messages = inbox();
+    const alarm = `<span class="message-alarm">${svgIcon("bell")}</span>`;
+    let unreadCount = 0;
+    const cards = messages.map(item => {
+      const unread = messageUnread(item);
+      if (unread) unreadCount++;
+      return `
+        <button class="card notice ${unread ? "unread-message" : "read-message"} ${item.tone === "urgent" ? "urgent" : ""}" data-act="${item.act}" data-message-key="${escapeHtml(item.key)}" ${item.id ? `data-id="${item.id}"` : ""} ${item.hash ? `data-hash="${item.hash}"` : ""}>
+          <div class="kicker">${unread ? alarm : ""}${escapeHtml(item.kicker)}<time>${renderDateLabel(item.createdAt)}</time></div>
           <strong>${escapeHtml(item.title)}</strong>
-          ${renderNoticePreview(item.detail)}
-        </button>`).join("") : `<div class="card notice clear"><strong>暂无消息</strong></div>`}
+          ${messagePreview(item)}
+        </button>`;
+    }).join("");
+    updateNotificationButton(unreadCount);
+    view().innerHTML = `
+      <div class="sec-title"><h3>发布消息</h3><span>${unreadCount} 条未读</span></div>
+      ${cards || `<div class="card notice clear"><strong>暂无消息</strong></div>`}
     `;
   }
 
@@ -4424,10 +4483,9 @@
       ></iframe>`;
   }
 
-  function updateNotificationButton() {
+  function updateNotificationButton(count = unreadNotificationCount()) {
     const btn = document.getElementById("notification-btn");
     if (!btn || !Auth.session) return;
-    const count = unreadNotificationCount();
     const title = count ? `消息通知，${count} 条未读` : "消息通知";
     if (btn.title === title && btn.firstElementChild) return;
     btn.innerHTML = `${svgIcon("bell")}${count ? `<span class="notification-count" aria-hidden="true">${count > 99 ? "99+" : count}</span>` : ""}`;
@@ -4435,10 +4493,13 @@
     btn.setAttribute("aria-label", title);
   }
 
-  function render() {
+  function render(background = false) {
     if (state.video && state.route.name !== "lesson") state.video.playing = false;
     const route = state.route;
-    if (route.name !== 'home') view().style.removeProperty('min-height');
+    if (route.name !== 'home') {
+      homeTasks = null;
+      view().style.removeProperty('min-height');
+    }
     const app = document.querySelector(".app");
     const usesContentScroll = ["home", "learn", "exams", "me"].includes(route.name);
     if (usesContentScroll && app && !app.classList.contains("home-scroll")) window.scrollTo(0, 0);
@@ -4448,9 +4509,9 @@
     document.querySelector(".app")?.classList.toggle("dimensions-mode", route.name === "embedded-app" && route.app === "dimensions");
     document.querySelector(".app")?.classList.toggle("schedule-mode", route.name === "embedded-app" && route.app === "schedule");
     document.querySelector(".app")?.classList.toggle("sop-mode", route.name === "embedded-app" && route.app === "sop");
-    updateNotificationButton();
-    if (route.name === "home") return renderHome();
+    if (route.name === "home") return renderHome(view(), false, background);
     if (route.name === "messages") return renderMessages();
+    updateNotificationButton();
     if (route.name === "embedded-app") return renderEmbeddedApp(route.app);
     if (route.name === "notice") return renderNotice(route.id);
     if (route.name === "ops") return renderOps();
@@ -4464,6 +4525,9 @@
   }
 
   function onRoute() {
+    flushLessonDraft();
+    stopArticleCompletion?.();
+    window.attachAcademyVideoRecovery?.(null);
     if (!Auth.session) return showGate();
     const prev = state.route;
     state.route = parseHash();
@@ -4471,7 +4535,10 @@
       renderExam();
       return;
     }
-    if (state.route.name !== "exam") state.exam = state.route.name === "result" ? state.exam : null;
+    if (state.route.name !== "exam") {
+      clearTimeout(examTimer);
+      state.exam = state.route.name === "result" ? state.exam : null;
+    }
     render();
   }
 
@@ -4582,9 +4649,11 @@
       if (menu.contains(event.target) && event.target.closest("[data-act]")) menu.querySelector("summary")?.focus();
       if (!menu.contains(event.target) || event.target.closest("[data-act]")) menu.open = false;
     });
+    const picker = event.target.closest(".task-recipient-picker");
+    if (picker) prepareTaskRecipients(picker);
     const btn = event.target.closest("[data-act]");
     if (!btn || btn.disabled) return;
-    if (btn.dataset.messageKey) markMessageRead(btn.dataset.messageKey);
+    if (btn.dataset.messageKey && btn.dataset.act !== "open-lesson") markMessageRead(btn.dataset.messageKey);
     const act = btn.dataset.act;
     if (act === "ops-front-safety") { createFrontSafetyCourse(btn); return; }
     if (act === "ops-lesson-clear-document") {
@@ -4594,7 +4663,7 @@
       const preview = view().querySelector('[data-document-preview]');
       preview.replaceChildren(); preview.hidden = true;
       view().querySelector('.document-editor-status').textContent = "选择文件后可立即预览；发布时上传";
-      btn.hidden = true; updateLessonDuration(); saveLessonDraft(); return;
+      btn.hidden = true; syncLessonBlocks(); return;
     }
     if (act === "ops-tab") return go(`#/ops?section=${btn.dataset.section}`, { replace: true });
     if (act === "back") return goToParentPage();
@@ -4625,8 +4694,9 @@
       const index = list.querySelectorAll(".task-board-stage-editor").length;
       const stage = { id: coerceId("task-stage", ""), title: `任务 ${index + 1}`, audience: { mode: "selected", userIds: [] }, items: [] };
       list.insertAdjacentHTML("beforeend", renderTaskBoardStageEditor(stage, index));
-      refreshTaskBoardEditor();
-      list.lastElementChild?.querySelector("[data-task-stage-title]")?.focus();
+      const added = list.lastElementChild;
+      refreshTaskStageItems(added);
+      added.querySelector("[data-task-stage-title]")?.focus();
       return;
     }
     if (act === "ops-task-stage-move") {
@@ -4635,7 +4705,7 @@
       if (!stage || !list) return;
       if (btn.dataset.direction === "up" && stage.previousElementSibling) list.insertBefore(stage, stage.previousElementSibling);
       if (btn.dataset.direction === "down" && stage.nextElementSibling) list.insertBefore(stage.nextElementSibling, stage);
-      refreshTaskBoardEditor();
+      refreshTaskBoardEditor(true);
       return;
     }
     if (act === "ops-task-stage-rename") {
@@ -4651,7 +4721,7 @@
       if (stages.length <= 1) return alert("任务面板至少需要保留一个阶段。");
       if (stage.querySelector(".task-board-editor-item") && !confirm("删除任务会将其中的任务移出面板，课程、考试和员工学习记录仍会保留。发布后生效，确定继续吗？")) return;
       stage.remove();
-      refreshTaskBoardEditor();
+      refreshTaskBoardEditor(true);
       return;
     }
     if (act === "ops-task-item-add") {
@@ -4669,7 +4739,7 @@
       if (!entry || duplicate) return;
       stage.querySelector(".task-board-editor-items")?.insertAdjacentHTML("beforeend", renderTaskBoardItemEditor({ kind, id }));
       select.value = "";
-      refreshTaskBoardEditor();
+      refreshTaskStageItems(stage);
       return;
     }
     if (act === "ops-task-item-move") {
@@ -4686,8 +4756,10 @@
       return;
     }
     if (act === "ops-task-item-remove") {
+      const stage = btn.closest(".task-board-stage-editor");
+      if (!stage) return;
       btn.closest(".task-board-editor-item")?.remove();
-      refreshTaskBoardEditor();
+      refreshTaskStageItems(stage);
       return;
     }
     if (act === "ops-group-add") {
@@ -4744,33 +4816,20 @@
     if (act === "ops-exam-add-question") {
       const builder = document.getElementById("ops-exam-question-builder");
       if (!builder) return;
-      const index = builder.querySelectorAll(".ops-question").length;
+      const index = builder.childElementCount;
       builder.insertAdjacentHTML("beforeend", renderExamQuestionItem(emptyExamQuestion(index), index));
-      const rawQuestions = collectExamQuestionsFromBuilder();
-      const area = document.getElementById("ops-exam-questions");
-      if (area) area.value = JSON.stringify(rawQuestions, null, 2);
       return;
     }
     if (act === "ops-exam-remove-question") {
       const questionNode = btn.closest(".ops-question");
       const builder = document.getElementById("ops-exam-question-builder");
       if (!questionNode || !builder) return;
-      const total = builder.querySelectorAll(".ops-question").length;
+      const total = builder.childElementCount;
       if (total <= 1) {
         alert("至少保留 1 道题。");
         return;
       }
       questionNode.remove();
-      const rawQuestions = collectExamQuestionsFromBuilder();
-      const area = document.getElementById("ops-exam-questions");
-      if (area) area.value = JSON.stringify(rawQuestions, null, 2);
-      return;
-    }
-    if (act === "ops-exam-sync-json") {
-      const rawQuestions = collectExamQuestionsFromBuilder();
-      const area = document.getElementById("ops-exam-questions");
-      if (!area) return;
-      area.value = JSON.stringify(rawQuestions, null, 2);
       return;
     }
     if (act === "ops-lesson-clear-media") {
@@ -4801,7 +4860,7 @@
       if (!builder) return;
       const index = builder.querySelectorAll(".lesson-block-card").length;
       builder.insertAdjacentHTML("beforeend", renderLessonBlockItem(insert, index));
-      syncLessonBlocksJson();
+      syncLessonBlocks();
       resizeLessonEditorFields(builder.lastElementChild);
       builder.lastElementChild?.scrollIntoView({ behavior: "smooth", block: "center" });
       return;
@@ -4813,7 +4872,7 @@
       const index = list.querySelectorAll(".lesson-list-row").length;
       list.insertAdjacentHTML("beforeend", `<div class="lesson-list-row"><span>${index + 1}</span><input data-block-field="item" placeholder="填写一项内容"><button type="button" data-act="ops-lesson-remove-list-item" title="删除此项">×</button></div>`);
       list.lastElementChild?.querySelector("input")?.focus();
-      syncLessonBlocksJson();
+      syncLessonBlocks();
       return;
     }
     if (act === "ops-lesson-remove-list-item") {
@@ -4823,7 +4882,7 @@
       if (rows.length === 1) rows[0].querySelector("input").value = "";
       else btn.closest(".lesson-list-row")?.remove();
       refreshLessonListNumbers(card);
-      syncLessonBlocksJson();
+      syncLessonBlocks();
       return;
     }
     if (act === "ops-lesson-add-table-row") {
@@ -4833,7 +4892,7 @@
       if (!rows) return;
       rows.insertAdjacentHTML("beforeend", `<div class="lesson-table-row">${Array.from({ length: columns }, () => '<input data-block-field="cell" placeholder="填写内容">').join("")}<button type="button" data-act="ops-lesson-remove-table-row" title="删除此行">×</button></div>`);
       rows.lastElementChild?.querySelector("input")?.focus();
-      syncLessonBlocksJson();
+      syncLessonBlocks();
       return;
     }
     if (act === "ops-lesson-remove-table-row") {
@@ -4841,7 +4900,7 @@
       if (!rows) return;
       if (rows.children.length === 1) rows.querySelectorAll("input").forEach((input) => { input.value = ""; });
       else btn.closest(".lesson-table-row")?.remove();
-      syncLessonBlocksJson();
+      syncLessonBlocks();
       return;
     }
     if (act === "ops-lesson-add-table-column") {
@@ -4851,7 +4910,7 @@
       head.insertAdjacentHTML("beforeend", '<input data-block-field="header" placeholder="列标题">');
       table.querySelectorAll(".lesson-table-row").forEach((row) => row.querySelector("button")?.insertAdjacentHTML("beforebegin", '<input data-block-field="cell" placeholder="填写内容">'));
       refreshLessonTableGrid(table);
-      syncLessonBlocksJson();
+      syncLessonBlocks();
       return;
     }
     if (act === "ops-lesson-remove-table-column") {
@@ -4864,13 +4923,13 @@
         cells[cells.length - 1]?.remove();
       });
       refreshLessonTableGrid(table);
-      syncLessonBlocksJson();
+      syncLessonBlocks();
       return;
     }
     if (act === "ops-lesson-remove-block") {
       btn.closest(".lesson-block-card")?.remove();
       refreshLessonBlockNumbers();
-      syncLessonBlocksJson();
+      syncLessonBlocks();
       return;
     }
     if (act === "ops-lesson-move-block") {
@@ -4880,7 +4939,7 @@
       if (btn.dataset.direction === "up" && card.previousElementSibling) builder.insertBefore(card, card.previousElementSibling);
       if (btn.dataset.direction === "down" && card.nextElementSibling) builder.insertBefore(card.nextElementSibling, card);
       refreshLessonBlockNumbers();
-      syncLessonBlocksJson();
+      syncLessonBlocks();
       return;
     }
     if (act === "ops-shortcut-permissions") { openOpsShortcutPermissions(btn.dataset.id); return; }
@@ -5047,13 +5106,7 @@
           return go("#/ops?section=lessons");
         }
         if (section === "exams") {
-          const visualQuestions = collectExamQuestionsFromBuilder();
-          const parsed = parseQuestionSource(document.getElementById("ops-exam-questions")?.value);
-          const finalQuestions = visualQuestions && visualQuestions.length ? visualQuestions : parsed;
-          if (finalQuestions === null) {
-            alert("题目暂时无法保存，请检查题目内容后重试。");
-            return;
-          }
+          const finalQuestions = collectExamQuestionsFromBuilder();
           if (!finalQuestions.length) {
             alert("考试至少要有 1 道题。");
             return;
@@ -5130,11 +5183,6 @@
         }
       })();
       return;
-    }
-    if (act === "gate-mode") {
-      if (gateBusy) return;
-      gateMode = btn.dataset.mode;
-      return showGate();
     }
     if (act === "exam-start" && state.route.name === "exam" && !state.exam) {
       return startExam(state.route.id, true);
@@ -5217,7 +5265,10 @@
 
   function onInput(event) {
     if (event.target.closest("#ops-lesson-block-builder")) {
-      if (event.target.matches("textarea")) resizeLessonEditorFields(event.target.parentElement || document);
+      if (event.target.matches("textarea")) {
+        event.target.style.height = "auto";
+        event.target.style.height = `${Math.max(44, event.target.scrollHeight)}px`;
+      }
       if (event.target.matches('[data-block-field="kind"]')) {
         const preview = event.target.closest(".lesson-block-body")?.querySelector(".wysiwyg-figure-preview");
         if (preview) preview.innerHTML = figure(event.target.value);
@@ -5225,7 +5276,7 @@
       if (event.target.matches('[data-block-field="tone"]')) {
         event.target.closest(".wysiwyg-callout")?.classList.toggle("warn", event.target.value === "warn");
       }
-      syncLessonBlocksJson();
+      syncLessonBlocks(true);
       return;
     }
     if (event.target.id === "ops-lesson-type") {
@@ -5256,7 +5307,7 @@
       saveLessonDraft();
       return;
     }
-    if (event.target.closest(".lesson-editor")) saveLessonDraft();
+    if (event.target.closest(".lesson-editor")) saveLessonDraft(undefined, true);
   }
 
   function onKey(event) {
@@ -5286,113 +5337,23 @@
     }
   }
 
-  function loop(now) {
-    if (state.exam && state.route.name === "exam") {
-      const dt = (now - state.exam.last) / 1000;
-      if (dt >= 1) {
-        state.exam.remaining = Math.max(0, state.exam.remaining - Math.floor(dt));
-        state.exam.last = now;
-        if (state.exam.remaining === 0) gradeExam();
-        else {
-          const clock = view().querySelector(".exam-top span:last-child");
-          if (clock) {
-            const mm = String(Math.floor(state.exam.remaining / 60)).padStart(2, "0");
-            const ss = String(state.exam.remaining % 60).padStart(2, "0");
-            clock.textContent = `${mm}:${ss}`;
-          }
-        }
+  let examTimer;
+  function updateExamClock() {
+    clearTimeout(examTimer);
+    if (!state.exam || state.route.name !== "exam" || document.hidden) return;
+    const remainingMs = state.exam.deadline - performance.now();
+    if (remainingMs <= 0) return gradeExam();
+    const seconds = Math.ceil(remainingMs / 1000);
+    if (seconds !== state.exam.remaining) {
+      state.exam.remaining = seconds;
+      const clock = view().querySelector(".exam-top span:last-child");
+      if (clock) {
+        const mm = String(Math.floor(seconds / 60)).padStart(2, "0");
+        const ss = String(seconds % 60).padStart(2, "0");
+        clock.textContent = `${mm}:${ss}`;
       }
     }
-    requestAnimationFrame(loop);
-  }
-
-  let gateMode = "login";
-  let gateBusy = false;
-
-  function showGate() {
-    Presence.stop();
-    const authNotice = Auth.consumeNotice?.() || "";
-    document.querySelector(".app").classList.add("gated");
-    setTop("Auto Office", false);
-    view().innerHTML = `
-      <div class="gate">
-        <form class="gate-card" id="auth-form">
-          <div class="gate-intro">
-            <h2>${gateMode === "login" ? "欢迎使用 Auto Office" : "创建 Auto Office 账号"}</h2>
-          </div>
-          <div class="chips" style="padding-bottom:8px">
-            <button type="button" class="chip ${gateMode === "login" ? "on" : ""}" data-act="gate-mode" data-mode="login">登录</button>
-            <button type="button" class="chip ${gateMode === "register" ? "on" : ""}" data-act="gate-mode" data-mode="register">注册</button>
-          </div>
-          <label class="gate-label"><span>姓名</span><input name="name" maxlength="16" autocomplete="username" placeholder="请输入注册时的姓名" required><small data-field-error="name"></small></label>
-          <label class="gate-label"><span>密码</span><span class="gate-password"><input name="password" type="password" minlength="${gateMode === "register" ? 10 : 1}" maxlength="128" autocomplete="${gateMode === "login" ? "current-password" : "new-password"}" placeholder="请输入密码" required><button type="button" data-password-toggle>显示</button></span><small data-field-error="password"></small></label>
-          ${authNotice ? `<div class="auth-kicked" role="alert"><i>!</i><span>${escapeHtml(authNotice)}</span></div>` : ""}
-          <p class="auth-message" id="auth-error" role="status" aria-live="polite">${gateMode === "login" ? "使用 Auto Office 账号登录" : "注册后即可使用 Auto Office，完整权限由店长开放"}</p>
-          <button class="primary ao-primary gate-submit" id="auth-submit" type="submit"><span>${gateMode === "login" ? "登录" : "注册并进入"}</span><i aria-hidden="true"></i></button>
-          ${gateMode === 'login' ? '<button class="gate-password-link" type="button" data-change-password>更改密码</button>' : ''}
-          <div class="gate-success" aria-hidden="true"><i>✓</i><strong>${gateMode === "login" ? "登录成功" : "注册成功"}</strong><span>正在进入 Auto Office</span></div>
-        </form>
-      </div>
-    `;
-    const form = document.getElementById("auth-form");
-    form.querySelector("[data-change-password]")?.addEventListener("click", async event => {
-      if (gateBusy) return;
-      const button = event.currentTarget;
-      button.disabled = true;
-      try {
-        await loadSecurity();
-        if (form.isConnected && !gateBusy) window.AcademySecurity.openPasswordDialog(form.elements.name.value);
-      } catch (error) {
-        if (form.isConnected) form.querySelector("#auth-error").textContent = error.message;
-      } finally {
-        button.disabled = false;
-      }
-    });
-    const passwordInput = form.elements.password;
-    form.querySelector("[data-password-toggle]").addEventListener("click", (event) => {
-      const visible = passwordInput.type === "text";
-      passwordInput.type = visible ? "password" : "text";
-      event.currentTarget.textContent = visible ? "显示" : "隐藏";
-      passwordInput.focus();
-    });
-    form.addEventListener("submit", async (event) => {
-      event.preventDefault();
-      if (gateBusy) return;
-      document.activeElement?.blur();
-      gateBusy = true;
-      const data = new FormData(event.target);
-      const err = document.getElementById("auth-error");
-      const submit = document.getElementById("auth-submit");
-      form.classList.remove("is-error", "is-success");
-      form.querySelectorAll("[data-field-error]").forEach((item) => { item.textContent = ""; });
-      form.querySelectorAll("input").forEach((item) => item.removeAttribute("aria-invalid"));
-      err.textContent = gateMode === "login" ? "正在核对账号信息..." : "正在创建账号...";
-      submit.disabled = true;
-      form.classList.add("is-loading");
-      try {
-        if (gateMode === "register") await Auth.register(data.get("name"), data.get("password"));
-        else await Auth.login(data.get("name"), data.get("password"));
-        form.classList.remove("is-loading");
-        form.classList.add("is-success");
-        await new Promise((resolve) => setTimeout(resolve, 120));
-        enterApp();
-      } catch (error) {
-        form.classList.remove("is-loading");
-        form.classList.add("is-error");
-        err.textContent = error.message;
-        const field = error.field === "password" ? "password" : error.field === "name" ? "name" : "";
-        if (field) {
-          const input = form.elements[field];
-          input.setAttribute("aria-invalid", "true");
-          form.querySelector(`[data-field-error="${field}"]`).textContent = error.message;
-          input.focus();
-          if (field === "password") input.select();
-        }
-      } finally {
-        submit.disabled = false;
-        gateBusy = false;
-      }
-    });
+    examTimer = setTimeout(updateExamClock, remainingMs - (seconds - 1) * 1000);
   }
 
   function prefetchSubprograms(user) {
@@ -5414,22 +5375,34 @@
     }));
   }
 
-  async function enterApp() {
+  async function enterApp(startup) {
     document.querySelector(".app").classList.remove("gated");
     const userId = Auth.session?.id;
     if (!userId) return;
-    const cachedProgress = loadProgress();
-    const pendingProgress = await window.AcademyStore.reliable.read(`progress:${userId}`, { cached: true }).catch(() => null);
+    const progressRead = startup?.progress || Gate.readCached(`progress:${userId}`);
+    const contentRead = startup?.content || Gate.readCached(ContentSync.path);
+    const pendingProgress = await progressRead;
     if (Auth.session?.id !== userId) return;
-    state.progress = pendingProgress ? normalizeProgress(pendingProgress) : cachedProgress;
+    // The durable snapshot includes offline edits. Parse the legacy cache only
+    // when the snapshot is missing or unavailable for the verified account.
+    state.progress = pendingProgress ? normalizeProgress(pendingProgress) : loadProgress();
     Live.base = JSON.parse(JSON.stringify(state.progress));
     Live.rev = 0;
     Live.hydrated = false;
     onRoute();
     if (!performance.getEntriesByName("academy-first-view").length) performance.mark("academy-first-view");
+    loadAsset("passBadge").catch(() => {});
+    loadAsset("examClarity").catch(() => {});
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      if (Auth.session) loadAsset("videoRecovery").catch(() => {});
+    }));
     loadRealtimeAfterPaint();
     prefetchSubprograms(Auth.session);
-    window.AcademyStore.reliable.read(ContentSync.path, { cached: true }).then(payload => { ContentSync.apply(payload); return ContentSync.pull(); }).catch(() => {});
+    contentRead
+      .then(payload => {
+        if (Auth.session?.id === userId) ContentSync.apply(payload);
+      }).catch(() => {})
+      .then(() => ContentSync.pull()).catch(() => {});
     ScheduleStatus.pull().catch(() => { });
     Live.connect().finally(() => Presence.start());
   }
@@ -5472,6 +5445,11 @@
     document.getElementById("back-btn").addEventListener("click", goToParentPage);
     const appRoot = document.getElementById("app");
     appRoot.addEventListener("click", onClick);
+    appRoot.addEventListener("toggle", event => {
+      if (event.target.open && event.target.matches(".task-recipient-picker")) prepareTaskRecipients(event.target);
+    }, true);
+    appRoot.addEventListener("focusin", prepareTaskPicker);
+    appRoot.addEventListener("pointerdown", prepareTaskPicker);
     appRoot.addEventListener("input", onInput);
     appRoot.addEventListener("dragstart", onLessonBlockDragStart);
     appRoot.addEventListener("dragover", onLessonBlockDragOver);
@@ -5500,22 +5478,26 @@
     window.addEventListener("online", () => {
       loadRealtimeSdk();
       Live.scheduleReconnect(true);
-      ContentSync.pull().catch(() => { });
-      ScheduleStatus.pull().catch(() => { });
+      // The store refreshes registered polls on reconnect and visibility changes.
+      if (!ContentSync.poll) ContentSync.pull().catch(() => {});
+      if (!ScheduleStatus.poll) ScheduleStatus.pull().catch(() => {});
     }, { passive: true });
     window.addEventListener("offline", () => Live.setStatus("offline", "离线可用"), { passive: true });
     window.addEventListener("hashchange", onRoute);
     window.addEventListener("keydown", onKey);
     document.addEventListener("visibilitychange", () => {
+      if (document.hidden) flushLessonDraft();
       Presence.visibility();
+      updateExamClock();
       if (document.visibilityState === "visible") {
         loadRealtimeSdk();
-        ContentSync.pull().catch(() => { });
-        ScheduleStatus.pull().catch(() => { });
+        if (!ContentSync.poll) ContentSync.pull().catch(() => {});
+        if (!ScheduleStatus.poll) ScheduleStatus.pull().catch(() => {});
       }
     });
     window.addEventListener("pagehide", () => {
-      saveLessonDraft();
+      if (pendingLessonDraft) flushLessonDraft();
+      else saveLessonDraft();
       Presence.capture(true);
     });
     let activeAccountId = Auth.session?.id;
@@ -5525,7 +5507,7 @@
       const sameAccount = user && user.id === activeAccountId;
       activeAccountId = user?.id;
       if (!user) return showGate();
-      if (gateBusy) return;
+      if (Gate.busy) return;
       if (!sameAccount) { enterApp(); return; }
       // Permission changes must not wait for progress storage or reconnect sync.
       if (state.route?.name === "embedded-app") {
@@ -5536,9 +5518,12 @@
         onRoute();
       }
     });
+    let startupProgress = Gate.takeStartup();
     window.addEventListener("academy-data-updated", (event) => {
       const paths = event.detail?.paths;
       const includes = path => !Array.isArray(paths) || !paths.length || paths.includes(path);
+      if (startupProgress && (includes(`progress:${startupProgress.id}`) || includes(ContentSync.path))) startupProgress = null;
+      if (!authReady) return;
       if (includes(`progress:${Auth.session?.id}`)) Live.pull().catch(() => {});
       if (includes(ContentSync.path)) ContentSync.pull().catch(() => {});
       if (includes(ScheduleStatus.path)) ScheduleStatus.pull().catch(() => {});
@@ -5547,17 +5532,20 @@
     activeAccountId = Auth.session?.id;
     refreshInitialPeople(Auth.peoplePending);
     authReady = true;
+    Gate.attach(enterApp);
     if (!Auth.session) {
-      showGate();
-      performance.mark("academy-first-view");
+      if (!document.getElementById("auth-form")) showGate();
       loadRealtimeAfterPaint();
-    } else enterApp();
-    requestAnimationFrame(loop);
+    } else if (!Gate.busy) {
+      const sameSession = startupProgress && startupProgress.id === Auth.session.id && startupProgress.token === Auth.session.sessionToken;
+      enterApp(sameSession ? startupProgress : undefined);
+    }
+    startupProgress = null;
   }
 
   document.addEventListener("change", event => {
     if (!event.target.matches("[data-task-recipient], [data-task-role]")) return;
-    refreshTaskRecipientPreview(event.target.closest(".task-board-stage-editor"), true);
+    refreshTaskRecipientPreview(event.target.closest(".task-board-stage-editor"), true, Auth.list(), DATA.staffDirectory);
   });
 
   document.addEventListener("change", async event => {
@@ -5577,7 +5565,7 @@
       field.value = JSON.stringify(record); field.dataset.previewState = "ready";
       status.textContent = `${record.name} · ${(record.size / 1024 / 1024).toFixed(1)} MB · 已预览，发布时上传`;
       view().querySelector('[data-act="ops-lesson-clear-document"]').hidden = false;
-      updateLessonDuration(); saveLessonDraft();
+      syncLessonBlocks();
     } catch (error) {
       if (!field.isConnected || event.target.files?.[0] !== file) return;
       field.dataset.previewState = "error";
@@ -5588,7 +5576,7 @@
   document.addEventListener("loadedmetadata", event => {
     if (!event.target.matches(".video-editor-section video")) return;
     const input = document.getElementById("ops-lesson-video-duration");
-    if (input && Number.isFinite(event.target.duration)) { input.value = event.target.duration; updateLessonDuration(); saveLessonDraft(); }
+    if (input && Number.isFinite(event.target.duration)) { input.value = event.target.duration; syncLessonBlocks(); }
   }, true);
   document.addEventListener("change", event => {
     if (event.target.matches("#ops-lesson-media, #ops-lesson-type, #ops-lesson-required-exam")) {
@@ -5596,7 +5584,6 @@
       updateLessonDuration();
     }
   });
-  new MutationObserver(() => { if (document.getElementById("ops-lesson-minutes") && !document.getElementById("ops-lesson-minutes").dataset.estimated) { document.getElementById("ops-lesson-minutes").dataset.estimated = "true"; updateLessonDuration(); } }).observe(document.documentElement, { childList: true, subtree: true });
 
   document.addEventListener("DOMContentLoaded", init);
 })();

@@ -42,7 +42,51 @@
   let saveError = '';
   let hideTimer = 0;
   let pendingTimer = 0;
-  let contentSignature = '';
+  const retry = button('立即重试', () => sync.flush());
+  let conflicts = [];
+  let rows = new Map();
+
+  function conflictRow(entry) {
+    const row = document.createElement('div');
+    const title = document.createElement('p');
+    title.textContent = `${label(entry)}：其他设备也修改了此内容，请选择要保留的修改。`;
+    const draft = document.createElement('pre');
+    draft.textContent = `本机内容\n${preview(entry, entry.next)}`;
+    row.append(title, draft,
+      button('查看云端内容', async () => {
+        const remote = await sync.inspectConflict(entry.key);
+        const cloud = document.createElement('pre');
+        cloud.textContent = `云端内容\n${preview(entry, remote?.value)}`;
+        row.append(cloud);
+      }),
+      button('保留本机修改', () => sync.resolveConflict(entry.key, 'local')),
+      button('采用云端内容', () => sync.resolveConflict(entry.key, 'remote')));
+    return row;
+  }
+
+  function renderConflicts() {
+    const next = new Map();
+    for (const entry of conflicts) {
+      // Each durable edit has a new token. Older drafts may lack one.
+      const version = entry.token ?? JSON.stringify(entry.next);
+      const previous = rows.get(entry.key);
+      next.set(entry.key, previous && previous.version === version ? previous : { version, node: conflictRow(entry) });
+    }
+    for (const [key, item] of rows) {
+      if (next.get(key) !== item) item.node.remove();
+    }
+    let cursor = retry.nextSibling;
+    for (const { node } of next.values()) {
+      if (node !== cursor) content.insertBefore(node, cursor);
+      cursor = node.nextSibling;
+    }
+    rows = next;
+  }
+
+  box.addEventListener('toggle', () => {
+    if (box.open) renderConflicts();
+  });
+
   window.addEventListener('academy-save-error', event => {
     clearTimeout(hideTimer);
     clearTimeout(pendingTimer);
@@ -76,25 +120,14 @@
     }
     box.dataset.state = state.conflicts ? 'error' : state.pending ? 'pending' : 'success';
     const conflictText = state.conflicts ? `，${state.conflicts} 项修改冲突` : '';
-    summary.textContent = state.pending
+    const message = state.pending
       ? `已存本机 · ${state.pending} 项待同步` + conflictText
       : '已同步到云端';
-    const signature = JSON.stringify([!!state.pending, state.entries.filter(e => e.conflict)]);
-    if (signature !== contentSignature) {
-      contentSignature = signature;
-      content.replaceChildren();
-      if (state.pending) content.append(button('立即重试', () => sync.flush()));
-      for (const entry of state.entries.filter(e => e.conflict)) {
-      const row = document.createElement('div');
-      const title = document.createElement('p'); title.textContent = `${label(entry)}：其他设备也修改了此内容，请选择要保留的修改。`;
-      const draft = document.createElement('pre'); draft.textContent = `本机内容\n${preview(entry, entry.next)}`;
-      row.append(title, draft,
-        button('查看云端内容', async () => { const remote = await sync.inspectConflict(entry.key); const cloud = document.createElement('pre'); cloud.textContent = `云端内容\n${preview(entry, remote?.value)}`; row.append(cloud); }),
-        button('保留本机修改', () => sync.resolveConflict(entry.key, 'local')),
-        button('采用云端内容', () => sync.resolveConflict(entry.key, 'remote')));
-      content.append(row);
-      }
-    }
+    if (summary.textContent !== message) summary.textContent = message;
+    conflicts = state.conflicts ? state.entries.filter(entry => entry.conflict) : [];
+    if (state.pending && !retry.isConnected) content.prepend(retry);
+    if (!state.pending) retry.remove();
+    if (box.open || !conflicts.length) renderConflicts();
     hadPending = !!state.pending;
   });
   window.addEventListener("pagehide", event => { if (!event.persisted) { clearTimeout(hideTimer); clearTimeout(pendingTimer); unsubscribe(); } });

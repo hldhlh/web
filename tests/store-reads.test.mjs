@@ -34,6 +34,30 @@ test('cached reads do not wait behind a slow network read', async () => {
   requests[1].resolve({rev:1}); assert.equal((await local).rev, 1);
   requests[0].resolve({rev:2}); assert.equal((await remote).rev, 2);
 });
+test('snapshot and object readers share the same in-flight request without sharing mutable data', async () => {
+  const {store,requests} = setup();
+  const path = 'academy/content.json';
+  const snapshot = store.getSnapshot(path);
+  const object = store.getJSON(path);
+  assert.equal(requests.length,1);
+  requests[0].resolve({rev:1,data:{lessons:[{id:'lesson'}]}});
+  const result = await object;
+  result.data.lessons.length = 0;
+  assert.equal(JSON.parse(await snapshot).data.lessons.length,1);
+});
+test('editing a returned document does not change the merge base', async () => {
+  const {store,requests,writes} = setup();
+  const path = 'academy/content.json';
+  const pending = store.getJSON(path);
+  requests[0].resolve({rev:1,data:{lessons:[{title:'Original'}]}});
+  const edited = await pending;
+  edited.data.lessons[0].title = 'Edited';
+  await store.putJSON(path,edited);
+  assert.equal(writes[0].base.data.lessons[0].title, 'Original');
+  edited.data.lessons[0].title = 'Next';
+  await store.putJSON(path,edited);
+  assert.equal(writes[1].base.data.lessons[0].title, 'Edited');
+});
 test('writes invalidate readers and late reads cannot replace the write merge base', async () => {
   const {store,requests,writes} = setup();
   const old = store.getJSON('academy/schedule.json');
@@ -44,6 +68,17 @@ test('writes invalidate readers and late reads cannot replace the write merge ba
   const next = store.getJSON('academy/schedule.json');
   assert.equal(requests.length, 2);
   requests[1].resolve({rev:3}); await next;
+});
+test('a requested save snapshot reflects the submitted data even if the caller edits it before acknowledgement', async () => {
+  const {store,writes} = setup();
+  const path = 'academy/schedule.json';
+  const data = {rev:1,assignments:{day:[{shift:'off'}]}};
+  const saving = store.putJSON(path,data,{returnSnapshot:true});
+  data.assignments.day[0].shift = 'morning';
+  const saved = await saving;
+  assert.equal(JSON.parse(saved.snapshot).assignments.day[0].shift,'off');
+  await store.putJSON(path,data);
+  assert.equal(writes[1].base.assignments.day[0].shift,'off');
 });
 test('failed shared reads are removed so retries can succeed', async () => {
   const {store,requests} = setup();

@@ -4,11 +4,12 @@ window.AcademyReliable = (() => {
   'use strict';
   const DB_NAME = 'academy-reliable-v1';
   const clone = value => value === undefined ? undefined : JSON.parse(JSON.stringify(value));
-  const equal = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  const equal = (a, b) => a === b || JSON.stringify(a) === JSON.stringify(b);
   const plain = v => v && typeof v === 'object' && !Array.isArray(v);
   let database, adapter, running, timer, attempts = 0;
   const subscribers = new Set();
   const migrated = new Set();
+  const versionHints = new Map();
   const updates = typeof BroadcastChannel === 'function' ? new BroadcastChannel('academy-reliable-updates') : null;
   function notifyUpdated(paths, broadcast = true) {
     window.dispatchEvent(new CustomEvent('academy-data-updated', { detail: { paths } }));
@@ -69,22 +70,71 @@ window.AcademyReliable = (() => {
   }
   const get = (store, key) => transaction([store], 'readonly', (tx, done) => { tx.objectStore(store).get(key).onsuccess = e => done(e.target.result); });
   const all = store => transaction([store], 'readonly', (tx, done) => { tx.objectStore(store).getAll().onsuccess = e => done(e.target.result); });
+  function hasPendingProgress(userId) {
+    // split() uses the bare progress path as the queue key, including conflicts.
+    return transaction(['queue'], 'readonly', (tx, done) => {
+      tx.objectStore('queue').getKey(`progress:${userId}`).onsuccess = event => done(event.target.result !== undefined);
+    });
+  }
+  function readPath(store, path, done) {
+    const prefix = keyFor(path);
+    // The prefix ends in ':'. The next code unit is an exclusive upper bound
+    // for every suffix, including keys containing the highest UTF-16 units.
+    const range = IDBKeyRange.bound(prefix, prefix.slice(0, -1) + ';', false, true);
+    store.getAll(range).onsuccess = event => {
+      const rows = event.target.result.filter(row => row.path === path);
+      if (!path.startsWith('progress:')) {
+        done(rows);
+        return;
+      }
+      // Progress rows also use their bare key. Read it in the same transaction
+      // and after the document prefix to preserve primary-key order.
+      store.get(path).onsuccess = exact => {
+        const row = exact.target.result;
+        if (row?.path === path) rows.push(row);
+        done(rows);
+      };
+    };
+  }
   const putCache = row => transaction(['cache'], 'readwrite', tx => tx.objectStore('cache').put({ ...row, cachedAt: Date.now() }));
-  async function reconcileCache(path, rows, startedAt) {
-    await transaction(['cache'], 'readwrite', tx => {
+  async function reconcileCache(path, rows, startedAt, unchanged, hintsOnly = false) {
+    return transaction(['cache', 'queue'], 'readwrite', (tx, done) => {
       const store = tx.objectStore('cache');
-      store.getAll().onsuccess = event => {
-        const current = new Map(event.target.result.filter(row => row.path === path).map(row => [row.key, row]));
+      readPath(store, path, records => {
+        const current = new Map(records.map(row => [row.key, row]));
         const present = new Set(rows.map(row => row.key));
+        const markerKey = keyFor(path) + '$ready';
+        // Another tab may have cleared or replaced the cached data while the
+        // version list was in flight. Never write a metadata-only row as data.
+        if (hintsOnly && rows.some(row => unchanged.has(row) && current.get(row.key)?.version !== row.version)) {
+          done(null);
+          return;
+        }
+        // The marker records when the whole document was last confirmed.
+        // A slower refresh must not delete rows confirmed by a newer tab.
+        const newerSnapshot = (current.get(markerKey)?.cachedAt || 0) > startedAt;
         for (const old of current.values()) {
-          if (!old.key.endsWith('$legacy') && !present.has(old.key) && (old.cachedAt || 0) <= startedAt) store.delete(old.key);
+          if (!newerSnapshot && !old.key.endsWith('$legacy') && !present.has(old.key) && (old.cachedAt || 0) <= startedAt) {
+            store.delete(old.key);
+            current.delete(old.key);
+          }
         }
         for (const row of rows) {
           const old = current.get(row.key);
           if (old && Number(old.version) > Number(row.version)) continue;
-          store.put({ ...row, path, cachedAt: Date.now() });
+          // The adapter returns the exact known object for unchanged versions.
+          // Keep the marker write even when all data rows are unchanged.
+          const reused = unchanged?.has(row) && old && old.version === row.version && (hintsOnly || old.cachedAt === row.cachedAt);
+          if (row.key !== markerKey && reused) continue;
+          const record = { ...(reused ? old : row), path, cachedAt: Date.now() };
+          store.put(record);
+          current.set(row.key, record);
         }
-      };
+        // Return the committed snapshot without cloning every payload again.
+        // IndexedDB orders string keys by UTF-16 code units.
+        const cache = [...current.values()].sort((a, b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
+        readPath(tx.objectStore('queue'), path, queue => done({ cache, queue }));
+      });
     });
   }
   function split(path, value) {
@@ -101,8 +151,7 @@ window.AcademyReliable = (() => {
     if (path.endsWith('/daily-feedback.json')) return { rev, updatedAt: rev, items: rows.map(row => row.value).sort((a, b) => b.createdAt - a.createdAt) };
     return rows[0]?.value ?? null;
   }
-  async function emit() {
-    const queue = await all('queue');
+  function publishStatus(queue) {
     const detail = { pending: queue.length, conflicts: queue.filter(row => row.conflict).length, entries: queue };
     subscribers.forEach(fn => {
       try { fn(detail); } catch (error) { console.warn('同步状态监听失败', error); }
@@ -110,11 +159,18 @@ window.AcademyReliable = (() => {
     window.dispatchEvent(new CustomEvent('academy-save-status', { detail }));
     return detail;
   }
+  async function emit() {
+    return publishStatus(await all('queue'));
+  }
   async function read(path, { cached = false } = {}) {
     const prefix = keyFor(path);
+    let snapshot;
     if (!cached) {
       const startedAt = Date.now();
-      const known = (await all("cache")).filter(row => row.path === path && !row.key.endsWith("$legacy"));
+      const hints = versionHints.get(path);
+      const known = hints ?? (await transaction(['cache'], 'readonly', (tx, done) => {
+        readPath(tx.objectStore('cache'), path, done);
+      })).filter(row => !row.key.endsWith("$legacy"));
       const rows = await adapter.list(prefix, known);
       // The marker distinguishes a never-migrated file from an empty document.
       const marker = rows.find(row => row.key === prefix + '$ready');
@@ -124,40 +180,64 @@ window.AcademyReliable = (() => {
         // Legacy base is captured locally. First write seeds all original records
         // with insert-if-absent before publishing the migration marker.
         await putCache({ key: prefix + '$legacy', path, value: legacy });
-        await reconcileCache(path, records, startedAt);
+        snapshot = await reconcileCache(path, records, startedAt);
       } else {
-        await reconcileCache(path, rows, startedAt);
+        snapshot = await reconcileCache(path, rows, startedAt, new Set(known), Boolean(hints));
+        if (!snapshot) {
+          versionHints.delete(path);
+          return read(path);
+        }
       }
     }
     // One atomic local snapshot avoids repeated IndexedDB transactions and keeps
     // cache acknowledgement and pending edits consistent during startup reads.
-    const snapshot = await transaction(['cache', 'queue'], 'readonly', (tx, done) => {
+    snapshot ??= await transaction(['cache', 'queue'], 'readonly', (tx, done) => {
       const result = {};
-      for (const name of ['cache', 'queue']) tx.objectStore(name).getAll().onsuccess = event => {
-        result[name] = event.target.result.filter(row => row.path === path);
+      for (const name of ['cache', 'queue']) readPath(tx.objectStore(name), path, rows => {
+        result[name] = rows;
         if (result.cache && result.queue) done(result);
-      };
+      });
     });
     const records = snapshot.cache.filter(row => !row.key.endsWith('$legacy') && !row.key.endsWith('$ready'));
+    if (tracked(path)) {
+      // Use only small version hints for the next network request. The
+      // transaction above remains authoritative for data and pending edits.
+      versionHints.set(path, snapshot.cache.filter(row => row.version != null)
+        .map(({ key, version }) => ({ key, version })));
+    }
     const map = new Map(records.map(row => [row.key, row]));
     for (const op of snapshot.queue) map.set(op.key, { ...op, value: op.next, updatedAt: op.createdAt });
     return join(path, [...map.values()]);
   }
-  async function enqueue(path, next, base) {
-    const before = split(path, base);
-    const after = split(path, next);
+  function changedRecords(path, value, { scheduleDay, feedbackId }) {
+    if (path === 'academy/schedule.json' && /^\d{4}-\d{2}-\d{2}$/.test(scheduleDay)) {
+      return { [keyFor(path) + scheduleDay]: value?.assignments?.[scheduleDay] };
+    }
+    if (path === 'academy/daily-feedback.json' && typeof feedbackId === 'string' && feedbackId) {
+      return { [keyFor(path) + feedbackId]: value?.items?.find(item => item.id === feedbackId) };
+    }
+    return split(path, value);
+  }
+  async function enqueue(path, next, base, options = {}) {
+    const before = changedRecords(path, base, options);
+    const after = changedRecords(path, next, options);
     const keys = new Set([...Object.keys(before), ...Object.keys(after)]);
+    // Snapshot only changed records before yielding to IndexedDB. Editors
+    // share untouched rows between snapshots, so equality is constant-time.
+    const changes = [];
+    for (const key of keys) {
+      const oldValue = before[key] ?? null, newValue = after[key] ?? null;
+      if (!equal(oldValue, newValue)) changes.push({ key, oldValue: clone(oldValue), newValue: clone(newValue) });
+    }
     let conflictError;
     try {
       await transaction(['queue', 'cache'], 'readwrite', tx => {
-        for (const key of keys) {
-          const oldValue = before[key] ?? null, newValue = after[key] ?? null;
-          if (equal(oldValue, newValue)) continue;
+        for (const { key, oldValue, newValue } of changes) {
           const store = tx.objectStore('queue');
           store.get(key).onsuccess = e => {
             const old = e.target.result;
             try {
-              const combined = old ? merge(oldValue, newValue, old.next, path) : clone(newValue);
+              const combined = old ? merge(oldValue, newValue, old.next, path) : newValue;
               store.put({ key, path, base: old ? old.base : oldValue, next: combined, token: crypto.randomUUID(), createdAt: Date.now(), conflict: false });
             } catch (error) { conflictError = error; tx.abort(); }
           };
@@ -209,11 +289,14 @@ window.AcademyReliable = (() => {
     throw new Error('记录正在更新，稍后自动重试');
   }
   async function drain() {
+    // Conflicts need a user decision, not another send attempt. Re-read the
+    // remaining operations just before sending to pick up concurrent edits.
     const queue = await all('queue');
+    const keys = queue.filter(op => !op.conflict).map(op => op.key);
     const updatedPaths = new Set();
     let failed = false;
-    for (const snapshot of queue) {
-      const op = await get('queue', snapshot.key);
+    for (const key of keys) {
+      const op = await get('queue', key);
       if (!op || op.conflict) continue;
       try { await flushOne(op); updatedPaths.add(op.path); }
       catch (error) {
@@ -227,7 +310,7 @@ window.AcademyReliable = (() => {
       }
     }
     attempts = failed ? attempts + 1 : 0;
-    const status = await emit();
+    const status = keys.length ? await emit() : publishStatus(queue);
     if (updatedPaths.size) notifyUpdated([...updatedPaths]);
     if (status.pending > status.conflicts) schedule(Math.min(30000, 1000 * 2 ** Math.min(attempts, 5)));
   }
@@ -252,10 +335,10 @@ window.AcademyReliable = (() => {
     await emit(); schedule();
     notifyUpdated([op.path]);
   }
-  function configure(next) { adapter = next; schedule(); emit().catch(() => {}); }
+  function configure(next) { adapter = next; versionHints.clear(); schedule(); emit().catch(() => {}); }
   window.addEventListener('online', () => schedule());
   window.addEventListener('app-network-recovered', () => schedule());
   document.addEventListener('visibilitychange', () => { if (!document.hidden) schedule(); });
-  return { configure, tracked, read, enqueue, flush, status: emit, resolveConflict, inspectConflict: key => adapter.one(key), merge, split, join,
+  return { configure, tracked, read, enqueue, flush, hasPendingProgress, status: emit, resolveConflict, inspectConflict: key => adapter.one(key), merge, split, join,
     subscribe(fn) { subscribers.add(fn); emit().catch(() => {}); return () => subscribers.delete(fn); } };
 })();

@@ -37,21 +37,37 @@
     return String(value ?? "").replace(/[&<>'"]/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "'": "&#39;", '"': "&quot;" })[char]);
   }
 
-  function normalizeData(raw) {
-    const items = Array.isArray(raw?.items) ? raw.items.map((item) => ({
-      id: String(item?.id || ""),
-      title: String(item?.title || "").trim(),
-      detail: String(item?.detail || "").trim(),
-      category: CATEGORIES[item?.category] ? item.category : "other",
-      status: STATUSES[item?.status] ? item.status : "open",
-      createdAt: Number(item?.createdAt) || 0,
-      createdBy: {
-        id: String(item?.createdBy?.id || ""),
-        name: String(item?.createdBy?.name || "未知用户")
-      },
-      updatedAt: Number(item?.updatedAt) || Number(item?.createdAt) || 0,
-      updatedBy: String(item?.updatedBy || "")
-    })).filter((item) => item.id && item.title && item.detail) : [];
+  function normalizeData(raw, previous) {
+    const items = [];
+    const prior = previous?.items || [];
+    let known;
+    for (const item of Array.isArray(raw?.items) ? raw.items : []) {
+      const id = String(item?.id || "");
+      const title = String(item?.title || "").trim();
+      const detail = String(item?.detail || "").trim();
+      if (!id || !title || !detail) continue;
+      const category = CATEGORIES[item.category] ? item.category : "other";
+      const status = STATUSES[item.status] ? item.status : "open";
+      const createdAt = Number(item.createdAt) || 0;
+      const updatedAt = Number(item.updatedAt) || createdAt;
+      const updatedBy = String(item.updatedBy || "");
+      const authorId = String(item.createdBy?.id || "");
+      const authorName = String(item.createdBy?.name || "未知用户");
+      let old = prior[items.length];
+      if (old?.id !== id && prior.length) {
+        known ??= new Map(prior.map(entry => [entry.id, entry]));
+        old = known.get(id);
+      }
+      if (old && old.title === title && old.detail === detail &&
+          old.category === category && old.status === status && old.createdAt === createdAt &&
+          old.updatedAt === updatedAt && old.updatedBy === updatedBy &&
+          old.createdBy.id === authorId && old.createdBy.name === authorName) {
+        items.push(old);
+      } else {
+        items.push({ id, title, detail, category, status, createdAt,
+          createdBy: { id: authorId, name: authorName }, updatedAt, updatedBy });
+      }
+    }
     return { rev: Number(raw?.rev) || 0, updatedAt: Number(raw?.updatedAt) || 0, items };
   }
 
@@ -63,16 +79,17 @@
     }
   }
 
-  function cacheData() {
-    try { localStorage.setItem(CACHE_KEY, JSON.stringify(state.data)); } catch (_) { }
+  function cacheData(snapshot) {
+    try { localStorage.setItem(CACHE_KEY, snapshot ?? JSON.stringify(state.data)); } catch (_) { }
   }
 
   function isManager() {
     return Boolean(window.AcademyAuth?.isManager(state.session));
   }
 
+  const dayFormat = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit" });
   function localDateKey(timestamp = Date.now()) {
-    return new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(timestamp));
+    return dayFormat.format(new Date(timestamp));
   }
 
   function canEdit(item, now = Date.now()) {
@@ -92,18 +109,34 @@
     return dateFormat.format(date);
   }
 
+  let sortedItems;
   function visibleItems() {
-    const items = [...state.data.items].sort((a, b) => b.createdAt - a.createdAt);
+    const source = state.data.items;
+    if (sortedItems?.source !== source) {
+      const ordered = source.every((item, index) => !index || source[index - 1].createdAt >= item.createdAt);
+      sortedItems = { source, items: ordered ? source : [...source].sort((a, b) => b.createdAt - a.createdAt) };
+    }
+    const items = sortedItems.items;
     if (state.filter === "pending") return items.filter((item) => item.status !== "resolved");
     if (state.filter === "resolved") return items.filter((item) => item.status === "resolved");
     return items;
   }
 
+  const createdDays = new WeakMap();
   function renderOverview() {
-    const today = localDateKey();
-    $("#today-count").textContent = state.data.items.filter((item) => localDateKey(item.createdAt) === today).length;
-    $("#pending-count").textContent = state.data.items.filter((item) => item.status !== "resolved").length;
-    $("#resolved-count").textContent = state.data.items.filter((item) => item.status === "resolved").length;
+    let today = 0, resolved = 0;
+    for (const item of state.data.items) {
+      let day = createdDays.get(item);
+      if (!day) {
+        day = localDateKey(item.createdAt);
+        createdDays.set(item, day);
+      }
+      if (day === state.renderDay) today++;
+      if (item.status === "resolved") resolved++;
+    }
+    $("#today-count").textContent = today;
+    $("#pending-count").textContent = state.data.items.length - resolved;
+    $("#resolved-count").textContent = resolved;
   }
 
   function managerActions(item) {
@@ -113,14 +146,43 @@
     return `<button class="ao-button ao-button--quiet" type="button" data-status-action="open" data-id="${escapeHtml(item.id)}">重新打开</button>`;
   }
 
+  function feedbackActions(item) {
+    return `${canEdit(item) ? `<button class="ao-button ao-button--quiet" type="button" data-edit-id="${escapeHtml(item.id)}">编辑</button><button type="button" class="delete-feedback ao-button ao-button--danger" data-delete-id="${escapeHtml(item.id)}">删除</button>` : ""}${managerActions(item)}`;
+  }
+
+  const cards = new WeakMap();
+  let displayed = [];
+  function firstVisibleCard(list) {
+    const children = list.children;
+    let low = 0, high = children.length;
+    while (low < high) {
+      const middle = Math.floor((low + high) / 2);
+      if (children[middle].getBoundingClientRect().bottom > 0) high = middle;
+      else low = middle + 1;
+    }
+    return children[low] || null;
+  }
+
   function renderList() {
+    const list = $("#feedback-list");
+    const stable = window.AcademyStableView;
     const items = visibleItems();
     if (!items.length) {
       const message = state.filter === "resolved" ? "暂无已解决的问题" : state.filter === "pending" ? "暂无待处理问题" : "暂无反馈";
-      window.AcademyStableView.html($("#feedback-list"), `<div class="empty-state"><strong>${message}</strong></div>`);
+      displayed = [];
+      stable.html(list, `<div class="empty-state"><strong>${message}</strong></div>`);
       return;
     }
-    window.AcademyStableView.html($("#feedback-list"), items.map((item) => `
+    const context = {
+      day: state.renderDay, manager: hydrated && isManager(),
+      account: hydrated && window.AcademyAuth?.session?.id === state.session?.id ? state.session?.id : null
+    };
+    const rows = items.map(item => {
+      const previous = cards.get(item);
+      if (previous && previous.day === context.day && previous.manager === context.manager &&
+          previous.account === context.account) return previous;
+      const actions = feedbackActions(item);
+      const content = previous?.day === context.day ? previous.content : `
       <article class="feedback-item status-${item.status}" data-sync-key="${escapeHtml(item.id)}">
         <header>
           <span class="category-label">${CATEGORIES[item.category]}</span>
@@ -130,9 +192,80 @@
         <p>${escapeHtml(item.detail)}</p>
         <footer>
           <span><b>${escapeHtml(item.createdBy.name)}</b> · ${escapeHtml(timeLabel(item.createdAt))}</span>
-          <div class="feedback-actions">${canEdit(item) ? `<button class="ao-button ao-button--quiet" type="button" data-edit-id="${escapeHtml(item.id)}">编辑</button><button type="button" class="delete-feedback ao-button ao-button--danger" data-delete-id="${escapeHtml(item.id)}">删除</button>` : ""}${managerActions(item)}</div>
+          `;
+      const card = { ...context, id: item.id, item, actions, content, html: `${content}<div class="feedback-actions">${actions}</div>
         </footer>
-      </article>`).join(""));
+      </article>` };
+      cards.set(item, card);
+      return card;
+    });
+    const aligned = list.children.length === displayed.length &&
+      displayed.every((row, i) => list.children[i].dataset.syncKey === row.id);
+    if (aligned && displayed.length && rows.length === displayed.length && rows.every((row, i) => row.id === displayed[i].id)) {
+      const changed = [];
+      for (let i = 0; i < rows.length; i++) {
+        if (rows[i] !== displayed[i]) changed.push(i);
+      }
+      if (changed.length) {
+        const template = document.createElement("template");
+        stable.preserveScroll(list, () => {
+          for (const index of changed) {
+            const row = rows[index];
+            const old = displayed[index];
+            if (row.item === old.item && row.day === old.day) {
+              if (row.actions !== old.actions) list.children[index].querySelector(".feedback-actions").innerHTML = row.actions;
+              continue;
+            }
+            template.innerHTML = row.html;
+            stable.patchRow(list.children[index], template.content.firstElementChild);
+          }
+        }, firstVisibleCard(list));
+      }
+      displayed = rows;
+      return;
+    }
+    const unique = new Set(rows.map(row => row.id)).size === rows.length;
+    if (!displayed.length || !aligned || !unique) {
+      stable.html(list, rows.map(row => row.html).join(""));
+    } else {
+      updateList(list, rows, stable);
+    }
+    displayed = unique ? rows : [];
+  }
+
+  function updateList(list, rows, stable) {
+    const existing = new Map(displayed.map((row, i) => [row.id, { row, node: list.children[i] }]));
+    const retained = new Set(rows.map(row => row.id));
+    const template = document.createElement("template");
+    stable.preserveScroll(list, () => {
+      // Each generated article has a leading whitespace node. Keep that pair
+      // together so inserts and removals match the initial full render.
+      for (const [id, { node }] of existing) {
+        if (retained.has(id)) continue;
+        if (node.previousSibling?.nodeType === Node.TEXT_NODE) node.previousSibling.remove();
+        node.remove();
+      }
+      let cursor = list.firstChild;
+      for (const row of rows) {
+        const current = existing.get(row.id);
+        if (!current) {
+          template.innerHTML = row.html;
+          list.insertBefore(template.content, cursor);
+          continue;
+        }
+        const node = current.node;
+        if (row !== current.row) {
+          template.innerHTML = row.html;
+          stable.patchRow(node, template.content.firstElementChild);
+        }
+        const leading = node.previousSibling;
+        if (leading !== cursor) {
+          if (leading?.nodeType === Node.TEXT_NODE) list.insertBefore(leading, cursor);
+          list.insertBefore(node, cursor);
+        }
+        cursor = node.nextSibling;
+      }
+    }, firstVisibleCard(list));
   }
 
   function render() {
@@ -175,14 +308,15 @@
   }
 
   async function readLatest() {
-    return JSON.parse(JSON.stringify(state.data));
+    // Edits replace the changed item and leave the previous snapshot intact.
+    return state.data;
   }
 
-  async function writeData(next, base) {
+  async function writeData(next, base, feedbackId) {
     writeGeneration++;
-    await window.AcademyStore.putJSON(FILE, next, { base });
+    const saved = await window.AcademyStore.putJSON(FILE, next, { base, returnSnapshot: true, feedbackId });
     state.data = next;
-    cacheData();
+    cacheData(saved?.snapshot);
     // Broadcast/refresh follows the durable cloud acknowledgement, not enqueue.
   }
 
@@ -218,7 +352,7 @@
       const items = editingId ? latest.items.map(entry => entry.id === editingId
         ? { ...entry, title, detail, category: item.category, updatedAt: now, updatedBy: state.session.id } : entry)
         : [item, ...latest.items];
-      await writeData({ rev: now, updatedAt: now, items }, latest);
+      await writeData({ rev: now, updatedAt: now, items }, latest, editingId || item.id);
       state.saving = false;
       closeCompose();
       if (!editingId) state.filter = "pending";
@@ -246,7 +380,7 @@
       const latest = await readLatest();
       if (!canEdit(latest.items.find(item => item.id === id))) throw new Error("仅可删除本人当天提交的反馈");
       const now = Date.now();
-      await writeData({ rev: now, updatedAt: now, items: latest.items.filter(item => item.id !== id) }, latest);
+      await writeData({ rev: now, updatedAt: now, items: latest.items.filter(item => item.id !== id) }, latest, id);
       render();
       showToast("反馈已删除");
     } catch (error) {
@@ -267,7 +401,7 @@
       const items = latest.items.map((item) => item.id === id
         ? { ...item, status, updatedAt: now, updatedBy: state.session.id }
         : item);
-      await writeData({ rev: now, updatedAt: now, items }, latest);
+      await writeData({ rev: now, updatedAt: now, items }, latest, id);
       render();
       showToast(`已改为“${STATUSES[status]}”`);
     } catch (error) {
@@ -291,8 +425,10 @@
           if (state.saving || generation !== writeGeneration) { pullAgain = true; continue; }
           let changed = false;
           if (raw) {
-            const next = normalizeData(raw);
-            if ((!next.rev || next.rev >= state.data.rev) && JSON.stringify(next) !== JSON.stringify(state.data)) {
+            const next = normalizeData(raw, state.data);
+            const unchanged = next.rev === state.data.rev && next.updatedAt === state.data.updatedAt &&
+              next.items.length === state.data.items.length && next.items.every((item, i) => item === state.data.items[i]);
+            if ((!next.rev || next.rev >= state.data.rev) && !unchanged) {
               state.data = next;
               cacheData();
               changed = true;
@@ -361,7 +497,7 @@
       const cached = await window.AcademyStore.getJSON(FILE, { cached: true });
       if (window.AcademyAuth.session?.id !== state.session.id) { location.reload(); return; }
       state.session = window.AcademyAuth.session;
-      if (cached) state.data = normalizeData(cached);
+      if (cached) state.data = normalizeData(cached, state.data);
       hydrated = true;
       $("#submit-feedback").disabled = false;
       render();
@@ -372,13 +508,15 @@
         }
       });
       const poll = window.AcademyStore.poll(() => pullFeedback(true), { interval: () => state.channel?.connected ? 60000 : 5000 });
-      window.addEventListener("online", () => pullFeedback(true));
+      if (!poll?.refresh) {
+        window.addEventListener("online", () => pullFeedback(true));
+        document.addEventListener("visibilitychange", () => {
+          if (document.visibilityState === "visible") pullFeedback(true);
+        });
+      }
       window.addEventListener("academy-data-updated", event => {
         const paths = event.detail?.paths;
         if (!Array.isArray(paths) || !paths.length || paths.includes(FILE)) pullFeedback(true);
-      });
-      document.addEventListener("visibilitychange", () => {
-        if (document.visibilityState === "visible") pullFeedback(true);
       });
       const stopAuth = window.AcademyAuth.onChange((session) => {
         state.session = session;

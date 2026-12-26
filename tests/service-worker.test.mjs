@@ -25,13 +25,36 @@ function worker(fetcher, cached) {
     setTimeout: fn => { timers.push(fn); return timers.length; }, clearTimeout() {},
     self: { location: { origin: 'https://example.test' }, addEventListener: (name, fn) => { callbacks[name] = fn; } } };
   vm.runInNewContext(readFileSync('sw.js', 'utf8'), ctx);
-  return { writes, waits, timers, async request(url) {
+  return { writes, waits, timers, async request(url, navigation = false, cacheMode = 'default') {
     let response;
-    callbacks.fetch({ request: new Request(url), waitUntil: promise => waits.push(promise), respondWith: promise => { response = promise; } });
+    const request = new Request(url, {cache:cacheMode});
+    if (navigation) Object.defineProperty(request, 'mode', {value:'navigate'});
+    callbacks.fetch({ request, waitUntil: promise => waits.push(promise), respondWith: promise => { response = promise; } });
     await new Promise(resolve => setImmediate(resolve));
     return { response };
   } };
 }
+test('ordinary Auto Office revisits use the cached page while revalidating', async () => {
+  let finish;
+  const fixture = worker(() => new Promise(resolve => { finish = resolve; }), basicResponse('cached'));
+  const {response} = await fixture.request('https://example.test/apps/academy/index.html', true);
+  assert.equal(await (await response).text(), 'cached');
+  assert.equal(fixture.timers.length,0);
+  finish(basicResponse('fresh'));
+  await Promise.all(fixture.waits);
+  assert.deepEqual(fixture.writes,['fresh']);
+});
+test('explicit reload, version refresh and other site entries keep network-first behavior', async () => {
+  for (const [path, cacheMode] of [
+    ['/apps/academy/index.html','reload'],
+    ['/apps/academy/index.html?_cache_refresh=new','default'],
+    ['/index.html','default']
+  ]) {
+    const fixture = worker(async () => basicResponse('fresh'), basicResponse('cached'));
+    const {response} = await fixture.request('https://example.test'+path,true,cacheMode);
+    assert.equal(await (await response).text(),'fresh');
+  }
+});
 function basicResponse(body) {
   const response = new Response(body);
   Object.defineProperty(response, 'type', { value: 'basic' });
@@ -43,6 +66,33 @@ test('versioned Auto scripts load from local cache without a network roundtrip',
   const { response } = await fixture.request('https://example.test/apps/academy/app.js?v=abcdef1');
   assert.equal(await (await response).text(), 'cached');
   assert.equal(calls, 0);
+});
+test('direct Auto Office cache preparation separates the page and hashed assets and excludes APIs', async () => {
+  const callbacks = {}, stores = new Map();
+  const caches = {open: async name => {
+    if (!stores.has(name)) {
+      const keys = [];
+      stores.set(name, {
+        keys: async () => keys,
+        match: async request => keys.find(key => key.url === request.url),
+        add: async request => keys.push(request)
+      });
+    }
+    return stores.get(name);
+  }};
+  vm.runInNewContext(readFileSync('sw.js', 'utf8'), {
+    URL, Request, caches, self: {location:{origin:'https://example.test'},addEventListener:(name, fn)=>{callbacks[name]=fn;}}
+  });
+  let work;
+  const urls = ['/apps/academy/index.html','/apps/academy/app.js?v=0123456789abcdef',
+    '/rest/v1/private.js','/version.json','https://other.test/app.js'];
+  callbacks.message({data:{type:'CACHE_PAGE',urls},waitUntil:promise=>{work=promise;}});
+  await work;
+  const shell = await stores.get('web-shell-__BUILD_VERSION__-static-assets-v7').keys();
+  const content = await stores.get('web-content-assets-v1').keys();
+  assert.deepEqual(shell.map(r=>r.url),['https://example.test/apps/academy/index.html']);
+  assert.deepEqual(content.map(r=>r.url),['https://example.test/apps/academy/app.js?v=0123456789abcdef']);
+  assert.equal(content[0].cache,'force-cache');
 });
 test('slow unversioned scripts fall back promptly and still finish cache refresh', async () => {
   let finish;

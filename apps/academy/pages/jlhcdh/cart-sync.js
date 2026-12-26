@@ -68,11 +68,17 @@ window.OrderCartSync = (() => {
         running = (async () => {
             const queue = entries();
             let failed = false;
-            // Bounded parallel uploads across products; each product remains ordered.
-            for (let i = 0; i < queue.length; i += 4) {
-                const results = await Promise.allSettled(queue.slice(i,i+4).map(upload));
-                if (results.some(result => result.status === 'rejected')) failed = true;
+            // Each snapshot has one entry per date/product. Refill each slot
+            // immediately, keeping the same concurrency bound and per-key locks.
+            let cursor = 0;
+            async function worker() {
+                while (cursor < queue.length) {
+                    const op = queue[cursor++];
+                    try { await upload(op); }
+                    catch { failed = true; }
+                }
             }
+            await Promise.all(Array.from({length: Math.min(4, queue.length)}, worker));
             attempts = failed ? attempts + 1 : 0;
             if (entries().length) schedule(failed ? Math.min(30000, 1000 * 2 ** Math.min(attempts,5)) : 150);
         })().finally(() => { running = null; });

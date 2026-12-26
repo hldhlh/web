@@ -32,7 +32,7 @@
 <link rel="stylesheet" href="../../ui/core.css?v=__BUILD_VERSION__">
 </head>
 <body>
-  <div class="schedule-shell" id="schedule-app" aria-busy="true">
+  <div class="schedule-shell" id="schedule-app" aria-busy="true" data-loading>
     <p id="sync-status" role="status" aria-live="polite">正在同步最新排班…</p>
 
     <main class="schedule-content">
@@ -58,7 +58,7 @@
           </div>
         </header>
 
-        <div class="schedule-summary" id="schedule-summary"></div>
+        <div class="schedule-summary" id="schedule-summary"><span class="summary-item" aria-hidden="true">&#8203;</span></div>
         <div class="calendar-month">
           <div class="weekday-row" aria-hidden="true">
             <span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span><span>日</span>
@@ -98,13 +98,20 @@
     // Paint date geometry immediately, without waiting for authentication or cloud reads.
     (() => {
       const today = new Date();
+      try {
+        const saved = JSON.parse(sessionStorage.getItem('academy-schedule-legend-size'));
+        if (saved?.width === innerWidth && saved.month === today.getFullYear() * 12 + today.getMonth() &&
+            Number.isFinite(saved.height) && saved.height >= 0 && saved.height <= 5000) {
+          document.getElementById('schedule-legend').style.setProperty('--legend-space', saved.height + 'px');
+        }
+      } catch (_) { }
       const first = new Date(today.getFullYear(), today.getMonth(), 1);
       first.setDate(1 - (first.getDay() + 6) % 7);
       document.getElementById('month-title').textContent = new Intl.DateTimeFormat('zh-CN', {year:'numeric', month:'long'}).format(today);
       document.getElementById('selected-day-title').textContent = new Intl.DateTimeFormat('zh-CN', {month:'long', day:'numeric', weekday:'long'}).format(today);
       document.getElementById('calendar-grid').innerHTML = Array.from({length:42}, (_, index) => {
         const date = new Date(first); date.setDate(first.getDate() + index);
-        return `<div class="calendar-day skeleton ${date.getMonth() !== today.getMonth() ? 'outside' : ''}" aria-hidden="true"><span class="day-number">${date.getDate()}</span></div>`;
+        return `<div class="calendar-day skeleton ${date.getMonth() !== today.getMonth() ? 'outside' : ''}" aria-hidden="true"><span class="day-number">${date.getDate()}</span><span class="calendar-events"></span></div>`;
       }).join('');
     })();
   </script>

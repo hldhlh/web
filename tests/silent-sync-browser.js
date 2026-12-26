@@ -22,6 +22,18 @@ async page => {
     const retry = box.querySelector('button');
     notify({...pending,conflicts:1,entries:[{...pending.entries[0],conflict:true,next:{completed:{}}}]});
     assert(retry === box.querySelector('button'), 'unchanged status preserves conflict controls');
+    assert(!box.querySelector('pre'), 'collapsed status defers previews');
+    const entries = ['a','b'].map(key => ({key,path:'progress:'+key,token:key,conflict:true,next:{completed:{}}}));
+    notify({pending:2,conflicts:2,entries});
+    box.open = true;
+    await wait(100);
+    assert(box.querySelectorAll('pre').length === 2, 'opening shows every conflict');
+    const unaffected = box.querySelectorAll('div > div')[1];
+    const action = unaffected.querySelector('button');
+    action.focus();
+    notify({pending:2,conflicts:2,entries:[{...entries[0],token:'new',next:{completed:{one:true}}}, entries[1]]});
+    assert(action === document.activeElement && unaffected.isConnected, 'changing another conflict preserves focus');
+    assert(box.querySelector('pre').textContent.includes('1 节课程'), 'changed conflict updates its preview');
     return {passed:true,scenarios:['silent fast sync','persistent queue warning','input preservation','automatic dismissal','visible stable conflict controls']};
   }, source);
 }

@@ -8,7 +8,7 @@ const source = readFileSync('apps/academy/pages/feedback/app.js','utf8');
 test('edit eligibility requires the current author and the same Shanghai calendar day', () => {
   const state = { session: {id:'staff'} };
   const window = {AcademyAuth:{session:state.session}};
-  const canEdit = new Function('window','state',`const hydrated=true; ${source.slice(source.indexOf('  function localDateKey'),source.indexOf('  function timeLabel'))} return canEdit;`)(window,state);
+  const canEdit = new Function('window','state',`const hydrated=true; ${source.slice(source.indexOf('  const dayFormat'),source.indexOf('  function timeLabel'))} return canEdit;`)(window,state);
   const item = {createdBy:{id:'staff'},createdAt:Date.parse('2026-09-25T00:00:00+08:00')};
   assert.equal(canEdit(item,Date.parse('2026-09-25T23:59:59+08:00')),true);
   assert.equal(canEdit(item,Date.parse('2026-09-26T00:00:00+08:00')),false);

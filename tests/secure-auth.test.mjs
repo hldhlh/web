@@ -5,7 +5,7 @@ import {readFileSync} from 'node:fs';
 import {webcrypto} from 'node:crypto';
 const source=readFileSync('apps/academy/network/secure-auth.js','utf8');
 const deferred=()=>{let resolve;const promise=new Promise(r=>{resolve=r;});return {promise,resolve};};
-function fixture(){
+function fixture(verifyOnLoad = false){
   const storage=()=>{const map=new Map();return {getItem:k=>map.get(k)||null,setItem:(k,v)=>map.set(k,String(v)),removeItem:k=>map.delete(k)};};
   const sessionStorage=storage(),localStorage=storage();
   const user={id:'u1',name:'测试员工',role:'staff',access:'full'};
@@ -20,8 +20,80 @@ function fixture(){
     fetch:async(url,options)=>{const {p_action,p_data}=JSON.parse(options.body);state.calls.push({action:p_action,data:p_data,options});return {ok:true,json:()=>state.reply(p_action,p_data)};}};
   const document={hidden:false,addEventListener:(k,fn)=>{state.events[k]=fn;}};
   vm.runInNewContext(source,{window,document,sessionStorage,localStorage,crypto:webcrypto,AbortController,setTimeout,clearTimeout,setInterval:()=>1});
-  return {window,auth:window.AcademySecureAuth.create({}),state,user,document,sessionStorage,handlers:()=>handlers};
+  return {window,auth:window.AcademySecureAuth.create({}, {verifyOnLoad}),state,user,document,sessionStorage,handlers:()=>handlers};
 }
+test('embedded roster reads reuse a successful refresh but explicit refresh still fetches', async () => {
+  const f = fixture();
+  const pending = deferred();
+  f.state.reply = () => pending.promise;
+  const first = f.auth.ensurePeople();
+  assert.equal(f.auth.ensurePeople(), first);
+  pending.resolve({ok:true, users:[f.user]});
+  await first;
+  await f.auth.ensurePeople();
+  assert.equal(f.state.calls.length, 1);
+  await f.auth.pull();
+  assert.equal(f.state.calls.length, 2);
+});
+test('startup consumes early verification once, including when it has already finished',async()=>{
+  const f=fixture(true);
+  assert.deepEqual(f.state.calls.map(call=>call.action),['verify']);
+  await f.auth.verifySession();
+  await f.auth.start({waitForPeople:false});
+  assert.deepEqual(f.state.calls.map(call=>call.action),['verify','people']);
+});
+test('startup waits for early verification and never loads people after expiry',async()=>{
+  const f=fixture(true), pending=deferred();
+  f.state.reply=()=>pending.promise;
+  const starting=f.auth.start({waitForPeople:false});
+  assert.deepEqual(f.state.calls.map(call=>call.action),['verify']);
+  pending.resolve({ok:false,code:'SESSION_EXPIRED'});
+  assert.equal(await starting,null);
+  assert.deepEqual(f.state.calls.map(call=>call.action),['verify']);
+});
+test('login during bundle loading supplies the initial session without a second verification',async()=>{
+  const f=fixture(true);
+  await f.auth.verifySession();
+  f.state.reply=async action=>action==='people'?{ok:true,users:[f.user]}:{ok:true,user:f.user,sessionToken:'fresh'};
+  await f.auth.login('测试员工','correct-password');
+  await f.auth.peoplePending;
+  await f.auth.start({waitForPeople:false});
+  assert.equal(f.auth.session.sessionToken,'fresh');
+  assert.equal(f.state.calls.filter(call=>call.action==='verify').length,1);
+  assert.equal(f.state.calls.filter(call=>call.action==='people').length,1);
+  await f.auth.pull();
+  assert.equal(f.state.calls.filter(call=>call.action==='people').length,2);
+  await f.auth.verifySession();
+  assert.equal(f.state.calls.filter(call=>call.action==='verify').length,2);
+});
+test('startup retries an unsuccessful directory request made during early login',async()=>{
+  const f=fixture(true);
+  await f.auth.verifySession();
+  let reads=0;
+  f.state.reply=async action=>{
+    if(action!=='people')return {ok:true,user:f.user,sessionToken:'fresh'};
+    if(++reads===1)throw new Error('offline');
+    return {ok:true,users:[f.user]};
+  };
+  await f.auth.login('测试员工','correct-password');
+  await new Promise(setImmediate);
+  await f.auth.start({waitForPeople:true});
+  assert.equal(reads,2);
+  assert.equal(f.auth.list()[0].id,f.user.id);
+});
+test('startup shares a pending directory request from early login',async()=>{
+  const f=fixture(true), directory=deferred();
+  await f.auth.verifySession();
+  f.state.reply=async action=>action==='people'?directory.promise:{ok:true,user:f.user,sessionToken:'fresh'};
+  await f.auth.login('测试员工','correct-password');
+  const pending=f.auth.peoplePending;
+  await f.auth.start({waitForPeople:false});
+  assert.equal(f.auth.peoplePending,pending);
+  assert.equal(f.state.calls.filter(call=>call.action==='people').length,1);
+  directory.resolve({ok:true,users:[f.user]});
+  await pending;
+  assert.equal(f.auth.list()[0].id,f.user.id);
+});
 test('server mode never promotes publicly exposed legacy session tokens',()=>{
   const f=fixture();assert.equal(f.sessionStorage.getItem('academy-session-v1'),null);assert.equal(f.auth.session.sessionToken,'old-token');
 });

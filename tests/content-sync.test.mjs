@@ -3,21 +3,40 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
 const source = readFileSync(new URL('../apps/academy/app.js', import.meta.url), 'utf8');
-const start = source.indexOf('    apply(payload) {');
+const start = source.indexOf('    apply(payload,');
 const apply = source.slice(start, source.indexOf('    async pull()', start));
+const save = source.slice(source.indexOf('  function saveOpsStore()'), source.indexOf('  function canonicalOpsSection('));
 function fixture(route = 'home') {
   const DATA = {homeLayout:{},courseGroups:[],lessons:[],exams:[],notices:[],taskBoard:{},staffDirectory:{roles:[],profiles:{},defaults:{}}};
-  let renders = 0, notifications = 0;
+  let renders = 0, notifications = 0, writes = 0;
   const factory = new Function('DATA','state','Auth','HomeLayout','normalizeCourseGroups',
     'stripUnrelatedCurriculum','normalizeLesson','normalizeExam','normalizeNotice','normalizeTaskBoard','normalizeStaffDirectory',
-    'saveOpsStore','currentOpsRoute','updateNotificationButton','render','refreshBackgroundView',
-    `let contentRevision = 10; return { base: null, ${apply} };`);
+    'localStorage','currentOpsRoute','updateNotificationButton','render','refreshBackgroundView',
+    `let contentRevision = 10, appliedContentJSON = null, homeTasks;
+    const OPS_STORAGE_KEY = 'test';
+    ${save}
+    return { base: null, saveOpsStore, ${apply} };`);
   const identity = value => value;
   const sync = factory(DATA,{route:{name:route}},{session:{id:'test'}},{normalize:identity},
-    identity,identity,identity,identity,identity,identity,identity,() => {},() => ({}),
+    identity,identity,identity,identity,identity,identity,identity,{setItem: () => writes++},() => ({}),
     () => notifications++,() => renders++,() => renders++);
-  return {sync, DATA, counts:() => ({renders,notifications}), payload:() => ({rev:10,data:structuredClone(DATA)})};
+  return {sync, DATA, writes:() => writes, counts:() => ({renders,notifications}), payload:() => ({rev:10,data:structuredClone(DATA)})};
 }
+
+test('duplicate deliveries skip cache writes, but same-revision edits and local writes invalidate the shortcut', () => {
+  const f = fixture();
+  const payload = f.payload();
+  f.sync.apply(payload);
+  f.sync.apply(structuredClone(payload));
+  assert.equal(f.writes(), 1);
+  payload.data.lessons.push({id:'offline'});
+  assert.equal(f.sync.apply(payload), true);
+  assert.equal(f.writes(), 2);
+  f.DATA.lessons.push({id:'local'});
+  f.sync.saveOpsStore();
+  assert.equal(f.sync.apply(payload), true);
+  assert.deepEqual(f.DATA.lessons, [{id:'offline'}]);
+});
 
 test('equal curriculum payload and revision-only changes do not redraw', () => {
   const f = fixture();
@@ -62,4 +81,28 @@ test('course and exam lookups follow content replacements and appended presets',
   assert.equal(f.sync.apply(changed), true);
   assert.equal(lessonById('lesson').title, 'Replaced');
   assert.equal(examById('exam'), undefined);
+});
+
+test('realtime startup does not duplicate initial reads and reconnect catches up after an in-flight read', async () => {
+  for (const name of ['ContentSync','ScheduleStatus']) {
+    const start = source.indexOf(`  const ${name} = {`);
+    const code = source.slice(start, source.indexOf('\n  };', start) + 5);
+    let handlers, reads = 0, finish;
+    const pending = new Promise(resolve => { finish = resolve; });
+    const get = async () => { reads++; return reads === 1 ? pending : null; };
+    const window = {AcademyStore:{
+      channel: (_, callbacks) => { handlers = callbacks; return {}; },
+      poll: () => ({}),
+      getJSON: get, getSnapshot: get
+    }};
+    const sync = new Function('window','Auth',code + `return ${name};`)(window,{isManager:()=>false});
+    const initial = sync.pull();
+    sync.connect();
+    assert.equal(reads,1);
+    const catchUp = handlers.connected();
+    assert.equal(reads,1);
+    finish(null);
+    await Promise.all([initial,catchUp]);
+    assert.equal(reads,2);
+  }
 });
