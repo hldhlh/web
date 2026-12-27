@@ -322,3 +322,31 @@ test('catalog edits preserve quantities by ID and do not reinterpret recorded un
   assert.match(M.report(restored), /板腱新名：2kg/);
   assert.match(M.report(restored), /缦云吊龙剩余5kg$/);
 });
+
+test('unit changes preserve existing numbers and historic unit labels', () => {
+  const previous = M.empty('arrival');
+  M.setValue(previous, 'stock', 0, '2');
+  M.configureUnits([{id:'unit-1',name:'千克',legacy:'kg'},{id:'unit-new',name:'盒'}]);
+  const restored = M.restore(previous, 'arrival');
+  assert.equal(restored.stock[0], '2');
+  assert.equal(M.stockUnit(restored, 'arrival', 0), 'kg');
+  assert.equal(M.stockUnit(restored, 'arrival', 1), '千克');
+  restored.stockUnits[0] = '盒';
+  M.configureUnits([{id:'unit-1',name:'千克',legacy:'kg'}]);
+  const afterRemoval = M.restore(restored, 'arrival');
+  assert.equal(M.stockUnit(afterRemoval, 'arrival', 0), '盒');
+  assert.match(M.report(afterRemoval, 'arrival'), /吊龙：2盒/);
+});
+
+test('explicit no unit is retained in drafts and omitted from copied text', () => {
+  const report = M.empty('tangtian');
+  M.setValue(report, 'stock', 0, '2');
+  M.setValue(report, 'orders', 1, '3');
+  report.stockUnits[0] = M.NO_UNIT;
+  report.units[1] = M.NO_UNIT;
+  const restored = M.restore(report, 'tangtian');
+  assert.equal(restored.units[1], '无单位');
+  assert.match(M.report(restored, 'tangtian'), /毛肚剩2\n/);
+  assert.match(M.report(restored, 'tangtian'), /千层肚3$/);
+  assert.doesNotMatch(M.report(restored, 'tangtian'), /无单位/);
+});

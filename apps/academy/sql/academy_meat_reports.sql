@@ -23,12 +23,33 @@ declare
   actor jsonb := verified->'user';
   report jsonb := p_data->'report';
   filter_day date;
+  range_end date;
   result jsonb;
 begin
   if verified->>'ok' is distinct from 'true' or coalesce(actor->>'id','') = ''
      or actor->>'access' = 'blocked'
      or (actor->>'role' is distinct from 'manager' and actor#>'{shortcutAccess,meat-template}' = 'false'::jsonb) then
     return jsonb_build_object('error','denied');
+  end if;
+
+  if p_action = 'dates' then
+    if coalesce(p_data->>'from_day','') !~ '^\d{4}-\d{2}-\d{2}$'
+       or coalesce(p_data->>'to_day','') !~ '^\d{4}-\d{2}-\d{2}$' then
+      return jsonb_build_object('error','invalid_date');
+    end if;
+    begin
+      filter_day := (p_data->>'from_day')::date;
+      range_end := (p_data->>'to_day')::date;
+    exception when invalid_datetime_format or datetime_field_overflow then
+      return jsonb_build_object('error','invalid_date');
+    end;
+    if range_end - filter_day not between 0 and 41 then
+      return jsonb_build_object('error','invalid_date');
+    end if;
+    select coalesce(jsonb_agg(d.business_date order by d.business_date), '[]'::jsonb) into result
+    from (select distinct business_date from academy_private.meat_reports
+          where business_date between filter_day and range_end) d;
+    return jsonb_build_object('dates',result);
   end if;
 
   if p_action = 'list' then

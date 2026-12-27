@@ -1,0 +1,64 @@
+.order-calendar {
+    inset: 0;
+    width: min(390px, calc(100% - 24px));
+    max-height: calc(100% - 24px);
+    margin: auto;
+    padding: 14px;
+    border: 1px solid var(--line);
+    border-radius: 18px;
+    background: var(--surface);
+    color: var(--text);
+}
+
+.order-calendar::backdrop { background: rgb(0 0 0 / .35); }
+.order-calendar header, .order-calendar footer, .order-calendar-navigation {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+.order-calendar header { justify-content: space-between; }
+.order-calendar h2 { font-size: 20px; font-weight: 650; }
+.order-calendar button, .order-calendar input, .order-calendar select {
+    min-width: 0;
+    min-height: 44px;
+    padding: 4px 8px;
+    border: 1px solid transparent;
+    border-radius: 10px;
+    background: var(--surface-2);
+    color: inherit;
+    font: inherit;
+}
+.order-calendar button { min-width: 44px; cursor: pointer; }
+.order-calendar :is(button,input,select):focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.order-calendar-navigation { margin: 10px 0; }
+.order-calendar-navigation :is(input,select) { flex: 1; }
+.order-calendar-week, .order-calendar-days {
+    display: grid;
+    grid-template-columns: repeat(7, minmax(0, 1fr));
+    text-align: center;
+}
+.order-calendar-week { padding-block: 6px; font-size: 13px; color: var(--muted); }
+.order-calendar-days button { min-width: 0; background: transparent; padding: 0; }
+.order-calendar-days button:hover { background: var(--surface-2); }
+.order-calendar-days button.is-other-month { color: var(--muted); }
+.order-calendar-days button[aria-current="date"] { font-weight: 700; text-decoration: underline; }
+.order-calendar-days button[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); }
+.order-calendar footer { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); }
+.order-calendar-legend { margin-right: auto; font-size: 13px; color: var(--muted); }
+.order-calendar-legend::before, .order-calendar .has-data-dot::after {
+    content: '';
+    display: inline-block;
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: var(--order-danger, #ff3b30);
+}
+.order-calendar-legend::before { margin-right: 6px; vertical-align: 2px; }
+.order-calendar .has-data-dot { position: relative; }
+.order-calendar .has-data-dot::after { position: absolute; bottom: 4px; left: calc(50% - 2px); }
+@media (prefers-contrast: more) {
+    .order-calendar { border-width: 2px; }
+}
+
+.order-calendar[open] { display: block; }
+.order-calendar [hidden] { display: none; }

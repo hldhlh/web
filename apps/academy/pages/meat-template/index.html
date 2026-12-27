@@ -8,9 +8,11 @@
   <link rel="icon" href="../../icon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="../../ui/appearance.css">
   <link rel="stylesheet" href="../../ui/subprograms/meat-template.css">
+  <link rel="stylesheet" href="../../ui/date-calendar.css">
   <script>try { document.documentElement.dataset.theme = localStorage.getItem('app-theme') || 'light'; } catch {}</script>
   <script defer src="./model.js"></script>
   <script defer src="./archive.js"></script>
+  <script defer src="../../ui/date-calendar.js"></script>
   <script defer src="./app.js"></script>
 <link rel="stylesheet" href="../../ui/core.css?v=__BUILD_VERSION__">
 </head>
@@ -20,7 +22,6 @@
       <div><p class="eyebrow">缦云店</p><h1>报货模版</h1></div>
       <div class="report-header-actions">
         <button class="text-button ao-button ao-button--quiet" id="catalog-admin" type="button" hidden>品项管理</button>
-        <button class="text-button ao-button ao-button--quiet" id="reports-history" type="button" hidden>报货记录</button>
         <button class="text-button ao-button ao-button--quiet" id="new-round" type="button">新一轮</button>
       </div>
     </header>
@@ -40,6 +41,19 @@
       <div class="item-list ao-card" id="orders-list" role="group" aria-labelledby="orders-title"></div>
     </section>
     <p class="draft-status" id="draft-status" role="status">已带入模版数值，可直接修改。</p>
+    <section class="report-section" id="report-history" aria-labelledby="report-history-title" hidden>
+      <div class="progress-heading report-history-heading">
+        <h2 id="report-history-title">报货记录</h2>
+        <button class="ao-button ao-button--quiet" id="report-day" type="button" aria-controls="reportCalendar" aria-haspopup="dialog">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="4" y="5" width="16" height="15" rx="3"/><path d="M8 3v4M16 3v4M4 10h16"/></svg>
+          <span></span>
+        </button>
+      </div>
+      <div class="item-list ao-card report-history-content">
+        <p id="report-history-status" role="status"></p>
+        <div id="report-history-list"></div>
+      </div>
+    </section>
   </main>
   <footer class="overview-footer">
     <div class="overview-actions">
@@ -56,9 +70,7 @@
         <div class="quantity-wrap">
           <input id="quantity" type="text" inputmode="none" readonly placeholder="待输入" autocomplete="off" aria-describedby="entry-hint entry-status">
           <span id="stock-unit">kg</span>
-          <select class="ao-field" id="order-unit" aria-label="订货单位" hidden>
-            <option value="">无单位</option><option value="kg">kg</option><option value="斤">斤</option><option value="条">条</option><option value="件">件</option><option value="份">份</option><option value="包">包</option><option value="袋">袋</option><option value="箱">箱</option>
-          </select>
+          <select class="ao-field" id="order-unit" aria-label="订货单位" hidden></select>
         </div>
       </div>
       <div class="quick-actions">
@@ -89,31 +101,13 @@
     </div>
     <div class="sheet-footer"><button class="primary ao-primary" id="copy-button" type="button">复制报货文本</button><p id="copy-status" role="status" aria-live="polite">复制后可直接粘贴发送。</p></div>
   </dialog>
-  <dialog id="report-history-dialog" aria-labelledby="report-history-title">
-    <header class="sheet-header"><h2 id="report-history-title">报货记录</h2><form method="dialog"><button class="text-button ao-button ao-button--quiet">关闭</button></form></header>
-    <div class="report-history-content">
-      <div class="report-history-date">
-        <label for="report-day">营业日</label>
-        <div>
-          <button class="ao-button ao-button--quiet" id="report-prev-day" type="button" aria-label="前一天">‹</button>
-          <input class="ao-field" id="report-day" type="date" required>
-          <button class="ao-button ao-button--quiet" id="report-next-day" type="button" aria-label="后一天">›</button>
-          <button class="ao-button ao-button--quiet" id="report-today" type="button">今天</button>
-        </div>
-      </div>
-      <p id="report-history-status" role="status"></p>
-      <div id="report-history-list"></div>
-    </div>
-  </dialog>
+  <dialog class="order-calendar" id="reportCalendar"></dialog>
   <dialog id="catalog-dialog" aria-labelledby="catalog-title">
     <header class="sheet-header"><h2 id="catalog-title">报货品项管理</h2><form method="dialog"><button class="text-button ao-button ao-button--quiet">关闭</button></form></header>
     <div class="sheet-content">
-      <label for="catalog-kind">报货场景</label>
-      <select class="ao-field" id="catalog-kind"></select>
-      <div id="catalog-lists"></div>
       <p id="catalog-status" role="status"></p>
+      <div id="catalog-lists"></div>
     </div>
-    <div class="sheet-footer"><button class="primary ao-primary" id="catalog-save" type="button">保存清单</button></div>
   </dialog>
   <dialog id="reset-dialog" class="reset-dialog ao-dialog" aria-labelledby="reset-title">
     <h2 id="reset-title">开始新一轮盘点？</h2><p>当前库存和订货会清空，所有库存项目重新盘点。</p>

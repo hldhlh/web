@@ -3,10 +3,14 @@
   const M = window.MeatTemplate;
   const archive = window.MeatArchive;
   const catalogKey = "academy-meat-catalog-v1";
+  const unitKey = "academy-meat-units-v1";
   let configs = {};
+  let unitConfig;
   try {
     if (archive.accountId()) {
       configs = JSON.parse(localStorage.getItem(catalogKey) || "{}");
+      unitConfig = JSON.parse(localStorage.getItem(unitKey) || "null");
+      if (Array.isArray(unitConfig?.units)) M.configureUnits(unitConfig.units);
       for (const [key, entry] of Object.entries(configs)) {
         if (entry?.catalog && Array.isArray(entry.catalog.stock) && Array.isArray(entry.catalog.orders)) M.configure(key, entry.catalog);
       }
@@ -96,6 +100,17 @@
     draft.updatedAt = new Date().toISOString();
     try { localStorage.setItem(storageKey, JSON.stringify(draft)); storageError = false; } catch { storageError = true; }
   }
+  function showUnits(select, value, preserve = false) {
+    const options = [M.NO_UNIT, ...M.unitOptions().map(item => item.name).filter(name => name !== M.NO_UNIT)];
+    const signature = JSON.stringify([options, preserve && value && !options.includes(value) ? value : ""]);
+    if (select.dataset.unitOptions !== signature) {
+      select.replaceChildren(...options.map(unit => new Option(unit, unit)));
+      if (preserve && value && !options.includes(value)) select.add(new Option(`${value}（原单位）`, value));
+      select.dataset.unitOptions = signature;
+    }
+    select.value = value && (options.includes(value) || preserve) ? value : M.NO_UNIT;
+  }
+  const unitField = () => mode === "stock" && kind !== "morning" ? draft.stockUnits : draft.units;
   function render() {
     const total = M.itemsFor(kind).length;
     const count = total - M.missing(draft, kind).length;
@@ -129,11 +144,14 @@
     $("entry-label").textContent = namesFor(mode)[index];
     $("entry-hint").textContent = `${mode === "stock" ? workflow.step : "订货"} · ${index + 1} / ${namesFor(mode).length}`;
     quantity.value = buffer;
-    $("stock-unit").textContent = M.stockUnit(draft, kind, index);
-    $("stock-unit").hidden = mode !== "stock" || kind === "morning" || kind === "tangtian";
-    $("order-unit").hidden = mode !== "orders" && kind !== "morning" && kind !== "tangtian";
-    $("order-unit").setAttribute("aria-label", kind === "tangtian" && mode === "stock" ? "库存单位" : kind === "morning" ? "明早订货单位" : "订货单位");
-    $("order-unit").value = kind === "tangtian" && mode === "stock" ? draft.stockUnits[index] : draft.units[index];
+    const currentUnit = mode === "stock" ? M.stockUnit(draft, kind, index) : draft.units[index];
+    const canChoose = mode === "orders" || ["morning", "tangtian"].includes(kind) ||
+      !M.catalogFor(kind).stock[index]?.unit;
+    $("stock-unit").textContent = currentUnit || "";
+    $("stock-unit").hidden = canChoose;
+    $("order-unit").hidden = !canChoose;
+    $("order-unit").setAttribute("aria-label", mode === "stock" && kind !== "morning" ? "库存单位" : "订货单位");
+    if (canChoose) showUnits($("order-unit"), currentUnit || "", true);
     $("previous-item").disabled = index === 0;
     $("zero-value").textContent = mode === "stock" ? workflow.zero : "不订此项";
     $("next-item").textContent = mode === "stock" ? (index === M.itemsFor(kind).length - 1 ? (!$("orders-section").hidden ? "去填写订货" : "预览报货") : "下一项 ›") : (index === M.ordersFor(kind).length - 1 ? "完成 · 预览报货" : "下一项 ›");
@@ -159,6 +177,7 @@
   function updateBuffer(value) {
     const normalizedInput = value.endsWith(".") ? value.slice(0, -1) : value;
     if (!M.setValue(draft, mode, index, normalizedInput)) return;
+    if (normalizedInput && !unitField()[index]) unitField()[index] = M.NO_UNIT;
     buffer = value;
     save();
     render();
@@ -186,10 +205,7 @@
   function copyBlocker() {
     const required = M.requiredIndex(draft, kind);
     if (required >= 0) return { mode: "stock", index: required, label: "填写余量" };
-    const section = kind === "morning" ? "stock" : "orders";
-    if (section === "orders" && !workflow.compound) return null;
-    const missingUnit = namesFor(section).findIndex((_, i) => Number(draft[section][i]) > 0 && !draft.units[i]);
-    return missingUnit < 0 ? null : { mode: section, index: missingUnit, label: "补选单位" };
+    return null;
   }
   function openPreview() {
     if (editor.open) editor.close();
@@ -243,7 +259,6 @@
     const blocker = copyBlocker();
     if (blocker) {
       preview.close(); selectItem(blocker.index, blocker.mode); openEditor();
-      if (blocker.label === "补选单位") $("order-unit").focus();
       return;
     }
     const sourceDraft = draft, copiedDraft = structuredClone(draft), copiedKind = kind;
@@ -276,8 +291,7 @@
   $("next-item").addEventListener("click", nextItem);
   $("zero-value").addEventListener("click", () => { updateBuffer("0"); nextItem(); });
   $("order-unit").addEventListener("change", event => {
-    const targetUnits = kind === "tangtian" && mode === "stock" ? draft.stockUnits : draft.units;
-    targetUnits[index] = event.target.value; save(); render();
+    unitField()[index] = event.target.value; save(); render();
   });
   $("preview-button").addEventListener("click", openPreview);
   $("overview-action").addEventListener("click", () => {
@@ -295,20 +309,34 @@
   $("new-round").addEventListener("click", () => reset.showModal());
   $("cancel-reset").addEventListener("click", () => reset.close());
   $("confirm-reset").addEventListener("click", () => { draft = M.empty(kind); save(); reset.close(); selectItem(0, "stock"); });
-  const history = $("report-history-dialog");
+  const history = $("report-history");
   const historyDay = $("report-day");
-  let historyRequest = 0;
-  $("reports-history").hidden = !archive.accountId();
+  let historyRequest = 0, lastReportDay, historyTimer;
+  let selectedReportDay = window.AcademyCalendar.today();
+  const reportCalendar = window.AcademyCalendar.mount($("reportCalendar"), {
+    markerLabel: "有报货记录",
+    loadMarked: archive.markedDays,
+    select(day) {
+      selectedReportDay = day;
+      readReportDay();
+    }
+  });
+  history.hidden = !archive.accountId();
   async function readReportDay() {
-    const day = historyDay.value;
+    const day = selectedReportDay;
+    historyDay.querySelector("span").textContent = day;
+    historyDay.setAttribute("aria-label", `选择营业日，当前 ${day}`);
     const status = $("report-history-status"), list = $("report-history-list");
     const request = ++historyRequest;
-    list.replaceChildren();
-    if (!day || !historyDay.validity.valid) { status.textContent = "请选择营业日。"; return; }
-    status.textContent = "正在读取当天报货记录…";
+    const changedDay = lastReportDay !== day;
+    lastReportDay = day;
+    if (changedDay) {
+      list.replaceChildren();
+      status.textContent = "正在读取当天报货记录…";
+    }
     try {
       const { reports, reason } = await archive.list(day);
-      if (!history.open || request !== historyRequest) return;
+      if (history.hidden || request !== historyRequest) return;
       const reasons = {
         offline: "当前处于离线状态。",
         not_deployed: "报货记录的服务器接口尚未部署。",
@@ -317,8 +345,12 @@
       status.textContent = reason
         ? reasons[reason] + (reports.length ? "下方是当天的本机待同步记录。" : "当天没有本机待同步记录。")
         : reports.length ? `当天共 ${reports.length} 条记录` : "当天没有报货记录。";
+      const open = new Set([...list.querySelectorAll("details[open]")].map(item => item.dataset.round));
+      list.replaceChildren();
       for (const report of reports) {
         const item = document.createElement("details");
+        item.dataset.round = report.round_id;
+        item.open = open.has(report.round_id);
         const title = document.createElement("summary");
         const text = document.createElement("pre");
         title.textContent = `${report.business_date} · ${M.workflows[report.kind]?.title || "报货"} · ${report.actor_name}${report.pending ? " · 待同步" : ""}`;
@@ -326,38 +358,37 @@
         item.append(title, text);
         list.append(item);
       }
-    } catch (error) { if (history.open && request === historyRequest) status.textContent = error.message; }
+    } catch (error) { if (!history.hidden && request === historyRequest) status.textContent = error.message; }
   }
-  function moveReportDay(direction) {
-    const date = new Date((historyDay.value || businessDate.format(new Date())) + "T00:00:00Z");
-    date.setUTCDate(date.getUTCDate() + direction);
-    historyDay.value = date.toISOString().slice(0, 10);
-    readReportDay();
+  historyDay.addEventListener("click", () => reportCalendar.open(selectedReportDay));
+  function refreshReportDay() {
+    if (history.hidden) return;
+    clearTimeout(historyTimer);
+    historyTimer = setTimeout(readReportDay, 120);
   }
-  $("reports-history").addEventListener("click", () => {
-    historyDay.value = businessDate.format(new Date());
-    history.showModal();
-    readReportDay();
+  window.addEventListener("meat-archive-updated", event => {
+    if (event.detail.day === selectedReportDay) refreshReportDay();
   });
-  historyDay.addEventListener("change", readReportDay);
-  $("report-prev-day").addEventListener("click", () => moveReportDay(-1));
-  $("report-next-day").addEventListener("click", () => moveReportDay(1));
-  $("report-today").addEventListener("click", () => {
-    historyDay.value = businessDate.format(new Date());
-    readReportDay();
-  });
+  window.addEventListener("online", refreshReportDay);
+  window.addEventListener("offline", refreshReportDay);
+  if (!history.hidden) requestAnimationFrame(refreshReportDay);
 
-  const catalogDialog = $("catalog-dialog"), catalogKind = $("catalog-kind");
-  const catalogLists = $("catalog-lists"), catalogStatus = $("catalog-status"), catalogSave = $("catalog-save");
-  let pendingConfigs, adminDraft, adminKind, catalogBusy = false, catalogFlight;
+  const catalogDialog = $("catalog-dialog"), catalogLists = $("catalog-lists"), catalogStatus = $("catalog-status");
+  let pendingConfigs, pendingUnits, catalogFlight;
+  const unitRefreshers = new Set();
   $("catalog-admin").hidden = !archive.isManager();
-  Object.entries(M.workflows).forEach(([key, item]) => catalogKind.add(new Option(item.title, key)));
 
   function applyConfigs() {
-    if (!pendingConfigs || editor.open || preview.open || reset.open) return;
-    const next = pendingConfigs;
-    pendingConfigs = null;
-    if (JSON.stringify(next) === JSON.stringify(configs)) return;
+    if ((!pendingConfigs && !pendingUnits) || editor.open || preview.open || reset.open) return;
+    const next = pendingConfigs || configs, nextUnits = pendingUnits || unitConfig;
+    pendingConfigs = pendingUnits = null;
+    if (JSON.stringify(next) === JSON.stringify(configs) && JSON.stringify(nextUnits) === JSON.stringify(unitConfig)) return;
+    if (Array.isArray(nextUnits?.units) && JSON.stringify(nextUnits) !== JSON.stringify(unitConfig)) {
+      unitConfig = nextUnits;
+      M.configureUnits(unitConfig.units);
+      try { localStorage.setItem(unitKey, JSON.stringify(unitConfig)); } catch {}
+      unitRefreshers.forEach(refresh => refresh());
+    }
     for (const [key, entry] of Object.entries(next)) {
       if (entry?.catalog && Array.isArray(entry.catalog.stock) && Array.isArray(entry.catalog.orders)) M.configure(key, entry.catalog);
     }
@@ -378,9 +409,10 @@
   }
   function readConfigs() {
     if (catalogFlight) return catalogFlight;
-    catalogFlight = archive.catalog("read").then(({configs: next}) => {
+    catalogFlight = archive.catalog("read").then(({configs: next, unitConfig: nextUnits}) => {
       if (!next || typeof next !== "object" || Array.isArray(next)) throw Error("清单格式无效");
       pendingConfigs = next;
+      if (Array.isArray(nextUnits?.units)) pendingUnits = nextUnits;
       applyConfigs();
       return next;
     }).finally(() => { catalogFlight = null; });
@@ -393,101 +425,195 @@
   window.addEventListener("online", refreshCatalog);
   document.addEventListener("visibilitychange", () => { if (!document.hidden) refreshCatalog(); });
   window.addEventListener("storage", event => {
-    if (event.key !== catalogKey || !event.newValue || !archive.accountId() || catalogDialog.open) return;
-    try { pendingConfigs = JSON.parse(event.newValue); applyConfigs(); } catch {}
+    if (![catalogKey, unitKey].includes(event.key) || !event.newValue || !archive.accountId() || catalogDialog.open) return;
+    try {
+      if (event.key === unitKey) pendingUnits = JSON.parse(event.newValue);
+      else pendingConfigs = JSON.parse(event.newValue);
+      applyConfigs();
+    } catch {}
   });
 
-  function drawAdmin() {
-    catalogLists.replaceChildren();
-    const sections = M.workflows[adminKind].compound ? ["stock", "orders"] : ["stock"];
-    for (const mode of sections) {
-      const section = document.createElement("section"), heading = document.createElement("h3");
-      heading.textContent = mode === "stock" ? M.workflows[adminKind].primary : "订货品项";
-      section.append(heading);
-      for (const [i, item] of adminDraft[mode].entries()) {
-        const row = document.createElement("div");
-        const name = document.createElement("input"), unit = document.createElement("select"), remove = document.createElement("button");
-        row.className = "catalog-row";
-        name.value = item.name; name.maxLength = 40; name.className = "ao-field";
-        unit.className = "ao-field";
-        name.setAttribute("aria-label", `第 ${i + 1} 项名称`);
-        name.oninput = () => { item.name = name.value; };
-        const units = mode === "stock" && ["count", "arrival"].includes(adminKind) ? M.units.filter(Boolean) : M.units;
-        units.forEach(value => unit.add(new Option(value || "请选择", value)));
-        unit.value = item.unit;
-        unit.setAttribute("aria-label", `第 ${i + 1} 项默认单位`);
-        unit.onchange = () => { item.unit = unit.value; };
-        remove.type = "button"; remove.className = "ao-button ao-button--quiet"; remove.textContent = "删除";
-        remove.setAttribute("aria-label", `删除第 ${i + 1} 项`);
-        remove.disabled = mode === "stock" && adminDraft.stock.length === 1;
-        remove.onclick = () => { adminDraft[mode].splice(i, 1); drawAdmin(); };
-        row.append(name, unit, remove);
-        section.append(row);
+  function drawCatalogItems(container, items, key, mode) {
+    container.replaceChildren();
+    const options = M.unitOptions();
+    for (const [i, item] of items.entries()) {
+      const row = document.createElement("div");
+      const name = document.createElement("input"), unit = document.createElement("select"), remove = document.createElement("button");
+      row.className = "catalog-row";
+      name.value = item.name; name.maxLength = 40; name.className = "ao-field";
+      unit.className = "ao-field";
+      name.setAttribute("aria-label", `第 ${i + 1} 项名称`);
+      name.oninput = () => { item.name = name.value; };
+      const current = item.unitId ? options.find(option => option.id === item.unitId)
+        : options.find(option => option.name === item.unit || option.legacy === item.unit);
+      if (unitConfig && item.unit !== M.NO_UNIT) {
+        item.unit = current?.name || M.NO_UNIT;
+        item.unitId = current?.id;
       }
-      const add = document.createElement("button");
-      add.className = "ao-button ao-button--quiet"; add.type = "button"; add.textContent = "+ 新增品项";
-      add.disabled = adminDraft[mode].length >= 40;
-      add.onclick = () => {
-        adminDraft[mode].push({ id: `${adminKind}-${mode}-${crypto.randomUUID()}`, name: "", unit: mode === "stock" ? "kg" : "" });
-        drawAdmin();
-        catalogLists.querySelectorAll("section")[sections.indexOf(mode)].querySelector(".catalog-row:last-of-type input")?.focus();
+      showUnits(unit, item.unit, !unitConfig);
+      unit.setAttribute("aria-label", `第 ${i + 1} 项默认单位`);
+      unit.onchange = () => {
+        item.unit = unit.value;
+        item.unitId = options.find(option => option.name === unit.value)?.id;
       };
-      section.append(add);
-      catalogLists.append(section);
+      remove.type = "button"; remove.className = "ao-button ao-button--quiet"; remove.textContent = "删除";
+      remove.setAttribute("aria-label", `删除第 ${i + 1} 项`);
+      remove.disabled = mode === "stock" && items.length === 1;
+      remove.onclick = () => { items.splice(i, 1); drawCatalogItems(container, items, key, mode); };
+      row.append(name, unit, remove);
+      container.append(row);
     }
+    const add = document.createElement("button");
+    add.className = "ao-button ao-button--quiet"; add.type = "button"; add.textContent = "+ 新增品项";
+    add.disabled = items.length >= 40;
+    add.onclick = () => {
+      items.push({ id: `${key}-${mode}-${crypto.randomUUID()}`, name: "", unit: M.NO_UNIT });
+      drawCatalogItems(container, items, key, mode);
+      container.querySelector(".catalog-row:last-of-type input")?.focus();
+    };
+    container.append(add);
   }
-  function editCatalog(key) {
-    adminKind = key;
-    adminDraft = structuredClone(M.catalogFor(key));
-    catalogKind.value = key;
-    catalogSave.disabled = false;
-    drawAdmin();
+  function renderCatalogSection(key, workflow) {
+    const draft = structuredClone(M.catalogFor(key));
+    let revision = configs[key]?.revision || 0;
+    const section = document.createElement("section");
+    section.className = "catalog-workflow";
+    section.dataset.catalogWorkflow = key;
+    const heading = document.createElement("h3");
+    heading.textContent = workflow.title;
+    section.append(heading);
+    const fields = document.createElement("fieldset");
+    const drawers = [];
+    for (const mode of workflow.compound ? ["stock", "orders"] : ["stock"]) {
+      const group = document.createElement("section"), title = document.createElement("h4"), rows = document.createElement("div");
+      title.textContent = mode === "stock" ? workflow.primary : key === "count" ? "明日订货" : "订货品项";
+      const draw = () => drawCatalogItems(rows, draft[mode], key, mode);
+      drawers.push(draw);
+      draw();
+      group.append(title, rows);
+      fields.append(group);
+    }
+    unitRefreshers.add(() => drawers.forEach(draw => draw()));
+    const footer = document.createElement("div"), status = document.createElement("p"), saveButton = document.createElement("button");
+    footer.className = "catalog-workflow-footer";
+    status.setAttribute("role", "status");
+    saveButton.type = "button"; saveButton.className = "primary ao-primary"; saveButton.textContent = `保存${workflow.title}`;
+    footer.append(saveButton, status);
+    fields.append(footer);
+    section.append(fields);
+    saveButton.onclick = async () => {
+      if (!archive.isManager()) return;
+      for (const items of Object.values(draft)) {
+        for (const item of items) item.name = item.name.trim();
+        if (items.some(item => !item.name) ||
+            new Set(items.map(item => item.name)).size !== items.length) {
+          status.textContent = "请填写品项名称，同一段内名称不能重复。";
+          return;
+        }
+      }
+      fields.disabled = true;
+      status.textContent = "正在保存…";
+      try {
+        const entry = await archive.catalog("save", { kind: key, revision, catalog: draft });
+        revision = entry.revision;
+        pendingConfigs = { ...(pendingConfigs || configs), [key]: entry };
+        applyConfigs();
+        status.textContent = "清单已保存。";
+      } catch (error) { status.textContent = error.message; }
+      finally { fields.disabled = false; }
+    };
+    return section;
+  }
+  function renderUnitSection() {
+    const section = document.createElement("section"), heading = document.createElement("h3");
+    section.className = "catalog-workflow";
+    section.id = "catalog-units";
+    heading.textContent = "单位管理";
+    section.append(heading);
+    if (!unitConfig) {
+      const notice = document.createElement("p");
+      notice.textContent = "服务器尚未提供单位配置。";
+      section.append(notice);
+      return section;
+    }
+    const units = structuredClone(unitConfig.units);
+    let revision = unitConfig.revision;
+    const fields = document.createElement("fieldset"), list = document.createElement("div");
+    const footer = document.createElement("div"), status = document.createElement("p");
+    const saveButton = document.createElement("button");
+    footer.className = "catalog-workflow-footer";
+    status.setAttribute("role", "status");
+    saveButton.type = "button";
+    saveButton.className = "primary ao-primary";
+    saveButton.textContent = "保存单位";
+    footer.append(saveButton, status);
+    fields.append(list, footer);
+    section.append(fields);
+    function draw() {
+      list.replaceChildren();
+      units.forEach((unit, index) => {
+        const row = document.createElement("div"), input = document.createElement("input"), remove = document.createElement("button");
+        row.className = "catalog-row catalog-unit-row";
+        input.className = "ao-field";
+        input.value = unit.name;
+        input.maxLength = 12;
+        input.setAttribute("aria-label", `第 ${index + 1} 个单位`);
+        input.oninput = () => { unit.name = input.value; };
+        remove.type = "button";
+        remove.className = "ao-button ao-button--quiet";
+        remove.textContent = "删除";
+        remove.setAttribute("aria-label", `删除第 ${index + 1} 个单位`);
+        remove.disabled = units.length === 1;
+        remove.onclick = () => { units.splice(index, 1); draw(); };
+        row.append(input, remove);
+        list.append(row);
+      });
+      const add = document.createElement("button");
+      add.type = "button";
+      add.className = "ao-button ao-button--quiet";
+      add.textContent = "+ 新增单位";
+      add.disabled = units.length >= 40;
+      add.onclick = () => {
+        units.push({ id: `unit-${crypto.randomUUID()}`, name: "" });
+        draw();
+        list.querySelector(".catalog-unit-row:last-of-type input")?.focus();
+      };
+      list.append(add);
+    }
+    saveButton.onclick = async () => {
+      if (!archive.isManager()) return;
+      units.forEach(unit => { unit.name = unit.name.trim(); });
+      if (units.some(unit => !unit.name || unit.name === M.NO_UNIT || !M.validUnit(unit.name)) || new Set(units.map(unit => unit.name)).size !== units.length) {
+        status.textContent = "单位名称需为 1–12 个字符，且不能重复或含空格。";
+        return;
+      }
+      fields.disabled = true;
+      status.textContent = "正在保存…";
+      try {
+        const savedUnits = await archive.catalog("save_units", { revision, units });
+        revision = savedUnits.revision;
+        pendingUnits = savedUnits;
+        applyConfigs();
+        draw();
+        status.textContent = "单位已保存。";
+      } catch (error) { status.textContent = error.message; }
+      finally { fields.disabled = false; }
+    };
+    draw();
+    return section;
   }
   $("catalog-admin").addEventListener("click", async () => {
     if (!archive.isManager()) return;
+    unitRefreshers.clear();
     catalogLists.replaceChildren();
     catalogStatus.textContent = "正在读取清单…";
-    catalogSave.disabled = catalogKind.disabled = true;
     catalogDialog.showModal();
     try {
       await readConfigs();
       if (!catalogDialog.open) return;
-      editCatalog(kind);
-      catalogKind.disabled = false;
+      catalogLists.replaceChildren(renderUnitSection(), ...Object.entries(M.workflows).map(([key, workflow]) => renderCatalogSection(key, workflow)));
       catalogStatus.textContent = "";
     } catch (error) { catalogStatus.textContent = error.message; }
-  });
-  catalogKind.addEventListener("change", () => {
-    const dirty = JSON.stringify(adminDraft) !== JSON.stringify(M.catalogFor(adminKind));
-    if (dirty && !window.confirm("放弃这个场景的未保存修改？")) { catalogKind.value = adminKind; return; }
-    editCatalog(catalogKind.value);
-    catalogStatus.textContent = "";
-  });
-  catalogSave.addEventListener("click", async () => {
-    if (catalogBusy || !archive.isManager()) return;
-    for (const [mode, items] of Object.entries(adminDraft)) {
-      for (const item of items) item.name = item.name.trim();
-      if (items.some(item => !item.name || (mode === "stock" && ["arrival", "count"].includes(adminKind) && !item.unit)) ||
-          new Set(items.map(item => item.name)).size !== items.length) {
-        catalogStatus.textContent = "请填写品项名称和必填单位，同一栏中名称不能重复。";
-        return;
-      }
-    }
-    const key = adminKind, version = configs[key]?.revision || 0, catalog = structuredClone(adminDraft);
-    catalogBusy = true;
-    for (const input of catalogDialog.querySelectorAll("input,select,button")) input.disabled = true;
-    catalogStatus.textContent = "正在保存…";
-    try {
-      const entry = await archive.catalog("save", { kind: key, revision: version, catalog });
-      pendingConfigs = { ...configs, [key]: entry };
-      applyConfigs();
-      catalogStatus.textContent = "已保存，员工打开报货时会读取新清单。";
-    } catch (error) { catalogStatus.textContent = error.message; }
-    finally {
-      for (const input of catalogDialog.querySelectorAll("input,select,button")) input.disabled = false;
-      drawAdmin();
-      catalogBusy = false;
-    }
   });
   document.addEventListener("keydown", event => {
     if (!editor.open || preview.open || reset.open || event.metaKey || event.ctrlKey || event.altKey || event.target.matches("select, textarea")) return;

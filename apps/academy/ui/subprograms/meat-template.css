@@ -87,18 +87,25 @@ textarea { margin-top: 12px; width: 100%; min-height: 280px; padding: 16px; back
 .keypad .ao-button.ao-button { font-size: 1.625rem; font-weight: 500; }
 
 .report-header-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; }
-#report-history-dialog { width: min(94vw, 600px); max-height: min(82dvh, 680px); margin: auto; padding: 0; border: 1px solid var(--line); border-radius: 18px; background: var(--surface); color: var(--text); }
-#report-history-dialog::backdrop { background: rgb(0 0 0 / .35); }
-.report-history-content { padding: 8px 16px 16px; }
-.report-history-content p { color: var(--muted); }
+.report-history-content { padding: 8px 16px; }
+.report-history-content p { color: var(--muted); font-size: 14px; margin: 8px 0; }
+.report-history-heading { margin-bottom: 8px; }
+#report-history-list details:last-child { border-bottom: 0; }
 #report-history-list details { border-bottom: 1px solid var(--line); }
 #report-history-list summary { min-height: 44px; padding: 12px 0; cursor: pointer; font-size: 15px; overflow-wrap: anywhere; }
 #report-history-list pre { padding: 0 0 12px; margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; user-select: text; }
 
 #catalog-dialog { width: min(100%, 650px); }
-#catalog-kind { width: 100%; min-height: 44px; margin: 8px 0 14px; }
-#catalog-lists section { margin: 0 0 18px; }
-#catalog-lists h3 { margin: 0 0 8px; font-size: 17px; }
+#catalog-status:empty { display: none; }
+.catalog-workflow { padding: 14px 0 20px; border-bottom: 1px solid var(--line); }
+.catalog-workflow:last-child { border-bottom: 0; }
+.catalog-workflow h3 { margin: 0 0 14px; font-size: 19px; }
+.catalog-workflow h4 { margin: 0 0 8px; font-size: 15px; color: var(--muted); }
+.catalog-workflow fieldset { min-width: 0; padding: 0; margin: 0; border: 0; }
+.catalog-workflow fieldset > section + section { margin-top: 16px; }
+.catalog-workflow-footer { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
+.catalog-workflow-footer p { margin: 0; color: var(--muted); font-size: 14px; }
+.catalog-workflow-footer p:empty { display: none; }
 .catalog-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(72px, auto) auto; gap: 6px; margin-bottom: 6px; }
 .catalog-row :is(input,select,button) { min-height: 44px; min-width: 0; }
 .catalog-row button { padding-inline: 8px; color: var(--bad, #b42318); }
@@ -106,9 +113,5 @@ textarea { margin-top: 12px; width: 100%; min-height: 280px; padding: 16px; back
 #catalog-status { color: var(--muted); font-size: 14px; }
 #fill-missing { margin-bottom: 8px; }
 
-.report-history-date { margin: 8px 0 12px; }
-.report-history-date label { display: block; margin: 0 0 6px; font-size: 14px; font-weight: 600; }
-.report-history-date > div { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
-.report-history-date :is(input,button) { min-height: 44px; }
-.report-history-date button { min-width: 44px; padding-inline: 8px; }
-.report-history-date input { flex: 1 1 130px; min-width: 0; }
+#report-day { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; font-variant-numeric: tabular-nums; }
+.catalog-unit-row { grid-template-columns: minmax(0, 1fr) auto; }

@@ -45,6 +45,11 @@ test('same report round is updated idempotently and visible to authorized collea
   assert.deepEqual((await listDay('2026-09-08')).reports.map(row=>row.report_text),['吊龙：2kg']);
   assert.deepEqual(await listDay('2026-09-07'),{reports:[]});
   assert.deepEqual(await listDay('2026-02-31'),{error:'invalid_date'});
+  const dates = (from_day,to_day) => rpc('dates','second',undefined,undefined,{from_day,to_day});
+  assert.deepEqual(await dates('2026-09-01','2026-09-30'),{dates:['2026-09-08','2026-09-09']});
+  assert.deepEqual(await dates('2026-09-09','2026-09-09'),{dates:['2026-09-09']});
+  assert.deepEqual(await dates('2026-09-10','2026-09-30'),{dates:[]});
+  assert.deepEqual(await dates('2026-09-01','2026-10-30'),{error:'invalid_date'});
   assert.deepEqual(await rpc('list','restricted'),{error:'denied'});
   assert.deepEqual(await rpc('save','first',updated,'bad'),{error:'denied'});
   await assert.rejects(db.exec('select * from academy_private.meat_reports'),{code:'42501'});
@@ -61,5 +66,18 @@ test('same report round is updated idempotently and visible to authorized collea
   assert.equal((await catalogRpc('save','second',next)).revision,2);
   assert.deepEqual((await catalogRpc('read','first')).configs.count.catalog,next.catalog);
   assert.deepEqual(await catalogRpc('read','restricted'),{error:'denied'});
+  const initialUnits = (await catalogRpc('read','first')).unitConfig;
+  const changedUnits = initialUnits.units.filter(unit=>unit.name!=='袋').map(unit=>
+    unit.name==='kg' ? {...unit,name:'千克'} : unit);
+  changedUnits.push({id:'unit-new',name:'盒'});
+  const unitEdit = {revision:initialUnits.revision,units:changedUnits};
+  assert.deepEqual(await catalogRpc('save_units','first',unitEdit),{error:'denied'});
+  assert.equal((await catalogRpc('save_units','second',unitEdit)).revision,initialUnits.revision+1);
+  assert.deepEqual(await catalogRpc('save_units','second',unitEdit),{error:'conflict'});
+  assert.deepEqual((await catalogRpc('read','first')).unitConfig.units,changedUnits);
+  const custom = {kind:'count',revision:2,catalog:{stock:[{id:'count-stock-new',name:'牛舌',unit:'盒',unitId:'unit-new'}],orders:[]}};
+  assert.equal((await catalogRpc('save','second',custom)).revision,3);
+  const noUnit = {...custom, revision:3, catalog:{stock:[{id:'count-stock-new',name:'牛舌',unit:'无单位'}],orders:[]}};
+  assert.equal((await catalogRpc('save','second',noUnit)).catalog.stock[0].unit,'无单位');
 
 });

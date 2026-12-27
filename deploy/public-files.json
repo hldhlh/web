@@ -916,6 +916,8 @@
   "apps/academy/ui/subprograms/ordering-add-products.css",
   "apps/academy/ui/subprograms/ordering-update-tags.css",
   "apps/academy/ui/subprograms/bootstrap.css",
+  "apps/academy/ui/date-calendar.css",
+  "apps/academy/ui/date-calendar.js",
   "apps/academy/ui/core.css",
   "apps/academy/network/subprogram-bootstrap.js"
 ]

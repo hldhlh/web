@@ -10,6 +10,7 @@
   const account = () => auth?.canShortcut(auth.session, "meat-template") ? auth.session : null;
   const scopedPrefix = id => prefix + encodeURIComponent(id) + ":";
   const keyFor = (id, round) => scopedPrefix(id) + round;
+  const notify = day => window.dispatchEvent(new CustomEvent("meat-archive-updated", { detail: { day } }));
 
   function pending(id) {
     return Object.keys(localStorage).filter(key => key.startsWith(scopedPrefix(id)))
@@ -22,7 +23,7 @@
       method: "POST",
       cache: "no-store",
       appNetworkSelectedRoute: true,
-      appNetworkReadOnly: action !== "save",
+      appNetworkReadOnly: action === "list" || action === "read" || action === "dates",
       signal: AbortSignal.timeout(12000),
       headers: host.AcademyStore.headers({ "Content-Type": "application/json" }),
       body: JSON.stringify({ p_action: action, p_data: {
@@ -42,7 +43,7 @@
     const result = await response.json();
     if (!result || account()?.sessionToken !== session.sessionToken) throw Error("报货记录暂时无法同步");
     if (result.error) {
-      const labels = { conflict: "另一位店长已修改此清单，请重新打开后台核对后再保存", invalid_catalog: "品项名称、单位或清单数量有误", denied: "当前账号无权进行此操作" };
+      const labels = { conflict: "另一位店长已修改配置，请重新打开后台核对后再保存", invalid_catalog: "品项名称、单位或清单数量有误", invalid_units: "单位名称或数量有误", denied: "当前账号无权进行此操作" };
       throw Error(labels[result.error] || "报货记录暂时无法同步");
     }
     return result;
@@ -59,7 +60,10 @@
         if (account()?.sessionToken !== session.sessionToken) break;
         const result = await request("save", session, { report });
         if (result.ok !== true) throw Error("服务器尚未确认报货记录");
-        if (JSON.parse(localStorage.getItem(key))?.copied_at === report.copied_at) localStorage.removeItem(key);
+        if (JSON.parse(localStorage.getItem(key))?.copied_at === report.copied_at) {
+          localStorage.removeItem(key);
+          notify(report.business_date);
+        }
       }
     };
     running = Promise.resolve().then(() => navigator.locks
@@ -81,6 +85,7 @@
     const previous = JSON.parse(localStorage.getItem(key));
     const at = Math.max(Date.now(), Date.parse(report.copied_at) || 0, (Date.parse(previous?.copied_at) || 0) + 1);
     localStorage.setItem(key, JSON.stringify({ ...report, copied_at: new Date(at).toISOString(), actor_name: session.name }));
+    notify(report.business_date);
     schedule();
     return true;
   }
@@ -100,19 +105,37 @@
       return { reports: local, reason: error.code || "unavailable" };
     }
   }
+  async function markedDays(from, to) {
+    const session = account();
+    if (!session) return new Set();
+    const local = new Set(pending(session.id).map(([, report]) => report.business_date)
+      .filter(day => day >= from && day <= to));
+    if (navigator.onLine === false) return local;
+    try {
+      const { dates } = await request("dates", session, { from_day: from, to_day: to });
+      if (Array.isArray(dates)) for (const day of dates) local.add(day);
+    } catch {}
+    return local;
+  }
   window.addEventListener("online", () => schedule());
   const recover = () => schedule();
   host?.addEventListener("app-network-recovered", recover);
   window.addEventListener("pagehide", event => {
     if (!event.persisted) host?.removeEventListener("app-network-recovered", recover);
   });
-  window.addEventListener("storage", event => { if (event.key?.startsWith(prefix) && event.newValue) schedule(); });
+  window.addEventListener("storage", event => {
+    const session = account();
+    if (!session || !event.key?.startsWith(scopedPrefix(session.id))) return;
+    const report = JSON.parse(event.newValue || event.oldValue || "null");
+    if (report) notify(report.business_date);
+    if (event.newValue) schedule();
+  });
   window.addEventListener("pageshow", () => schedule());
   schedule();
   function catalog(action, data) {
     const session = account();
-    if (!session || (action === "save" && session.role !== "manager")) throw Error("当前账号无权进行此操作");
+    if (!session || (action !== "read" && session.role !== "manager")) throw Error("当前账号无权进行此操作");
     return request(action, session, data, "academy_meat_catalog");
   }
-  window.MeatArchive = { accountId: () => account()?.id, isManager: () => account()?.role === "manager", queue, list, catalog };
+  window.MeatArchive = { accountId: () => account()?.id, isManager: () => account()?.role === "manager", queue, list, markedDays, catalog };
 })();
