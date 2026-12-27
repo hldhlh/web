@@ -10,6 +10,7 @@
   <link rel="stylesheet" href="../../ui/subprograms/meat-template.css">
   <script>try { document.documentElement.dataset.theme = localStorage.getItem('app-theme') || 'light'; } catch {}</script>
   <script defer src="./model.js"></script>
+  <script defer src="./archive.js"></script>
   <script defer src="./app.js"></script>
 <link rel="stylesheet" href="../../ui/core.css?v=__BUILD_VERSION__">
 </head>
@@ -17,7 +18,11 @@
   <main class="count-shell">
     <header class="page-header">
       <div><p class="eyebrow">缦云店</p><h1>报货模版</h1></div>
-      <button class="text-button ao-button ao-button--quiet" id="new-round" type="button">新一轮</button>
+      <div class="report-header-actions">
+        <button class="text-button ao-button ao-button--quiet" id="catalog-admin" type="button" hidden>品项管理</button>
+        <button class="text-button ao-button ao-button--quiet" id="reports-history" type="button" hidden>报货记录</button>
+        <button class="text-button ao-button ao-button--quiet" id="new-round" type="button">新一轮</button>
+      </div>
     </header>
     <div class="scenario-switch ao-segmented" role="group" aria-label="报货场景">
       <button class="ao-segmented__item" type="button" data-kind="count" aria-pressed="true">盘肉报货</button>
@@ -78,10 +83,37 @@
     <div class="sheet-header"><h2 id="preview-title">报货预览</h2><button class="text-button ao-button ao-button--quiet" id="close-preview" type="button">返回修改</button></div>
     <div class="sheet-content">
       <p class="preview-hint" id="preview-hint"></p>
+      <button class="text-button ao-button ao-button--quiet" id="fill-missing" type="button" hidden>补填库存</button>
       <pre id="template-text"></pre>
       <div id="manual-copy" hidden><label for="manual-text">长按文字或按 ⌘C / Ctrl+C 复制</label><textarea id="manual-text" readonly aria-label="手动复制报货文本"></textarea></div>
     </div>
     <div class="sheet-footer"><button class="primary ao-primary" id="copy-button" type="button">复制报货文本</button><p id="copy-status" role="status" aria-live="polite">复制后可直接粘贴发送。</p></div>
+  </dialog>
+  <dialog id="report-history-dialog" aria-labelledby="report-history-title">
+    <header class="sheet-header"><h2 id="report-history-title">报货记录</h2><form method="dialog"><button class="text-button ao-button ao-button--quiet">关闭</button></form></header>
+    <div class="report-history-content">
+      <div class="report-history-date">
+        <label for="report-day">营业日</label>
+        <div>
+          <button class="ao-button ao-button--quiet" id="report-prev-day" type="button" aria-label="前一天">‹</button>
+          <input class="ao-field" id="report-day" type="date" required>
+          <button class="ao-button ao-button--quiet" id="report-next-day" type="button" aria-label="后一天">›</button>
+          <button class="ao-button ao-button--quiet" id="report-today" type="button">今天</button>
+        </div>
+      </div>
+      <p id="report-history-status" role="status"></p>
+      <div id="report-history-list"></div>
+    </div>
+  </dialog>
+  <dialog id="catalog-dialog" aria-labelledby="catalog-title">
+    <header class="sheet-header"><h2 id="catalog-title">报货品项管理</h2><form method="dialog"><button class="text-button ao-button ao-button--quiet">关闭</button></form></header>
+    <div class="sheet-content">
+      <label for="catalog-kind">报货场景</label>
+      <select class="ao-field" id="catalog-kind"></select>
+      <div id="catalog-lists"></div>
+      <p id="catalog-status" role="status"></p>
+    </div>
+    <div class="sheet-footer"><button class="primary ao-primary" id="catalog-save" type="button">保存清单</button></div>
   </dialog>
   <dialog id="reset-dialog" class="reset-dialog ao-dialog" aria-labelledby="reset-title">
     <h2 id="reset-title">开始新一轮盘点？</h2><p>当前库存和订货会清空，所有库存项目重新盘点。</p>

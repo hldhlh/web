@@ -4,11 +4,13 @@ import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const M = require('../apps/academy/pages/meat-template/model.js');
 
-test('visible template values are reportable and blank counts are not zero', () => {
+test('new rounds start empty and explicit zero is reportable', () => {
   const draft = M.initial();
+  assert.equal(M.missing(draft).length, 7);
+  assert.ok(draft.orders.every(value => value === ''));
   M.setValue(draft, 'stock', 6, '0');
-  assert.equal(M.missing(draft).length, 0);
-  assert.match(M.report(draft), /吊龙：2kg/);
+  assert.equal(M.missing(draft).length, 6);
+  assert.equal(M.report(draft), '');
   assert.equal(M.confirmStock(M.empty(), 0), false);
   M.setValue(draft, 'stock', 0, '0');
   M.confirmStock(draft, 0);
@@ -16,7 +18,7 @@ test('visible template values are reportable and blank counts are not zero', () 
 });
 test('edited stock immediately updates both stock and trailing summary', () => {
   const draft = M.initial();
-  M.setValue(draft, 'stock', 6, '0');
+  draft.stock.forEach((_, i) => M.setValue(draft, 'stock', i, '0'));
   draft.stock.forEach((_, i) => M.confirmStock(draft, i));
   M.setValue(draft, 'stock', 0, '3.275');
   assert.deepEqual(M.missing(draft), []);
@@ -249,6 +251,7 @@ test('weekly stock units are selectable independently of order units and persist
 test('weekly dated heading uses Shanghai date and does not change meat reports', () => {
   assert.equal(M.weeklyOrderTitle(new Date('2026-10-24T16:30:00Z')), '缦云店10月25日报货：');
   const draft = M.initial();
+  M.setValue(draft, 'stock', 0, '2');
   M.setValue(draft, 'stock', 6, '0');
   assert.match(M.report(draft, 'count'), /明日订货：/);
   const weekly = M.empty('tangtian');
@@ -288,6 +291,7 @@ test('daily remaining stock includes tripe and safely expands legacy drafts', ()
 
 test('daily report requires tripe stock, accepts zero, and blocks cleared or legacy missing stock', () => {
   const draft = M.initial();
+  M.setValue(draft, 'stock', 0, '2');
   assert.equal(M.report(draft), '');
   M.setValue(draft, 'stock', 6, '0');
   assert.match(M.report(draft), /牛大肚：0kg/);
@@ -296,4 +300,25 @@ test('daily report requires tripe stock, accepts zero, and blocks cleared or leg
   M.setValue(draft, 'stock', 6, '');
   assert.equal(M.report(draft), '');
   assert.equal(M.report(M.restore({ stock: ['2', '1', '1', '1', '1', '1'] })), '');
+});
+
+test('catalog edits preserve quantities by ID and do not reinterpret recorded units', () => {
+  const draft = M.empty('count');
+  M.setValue(draft, 'stock', 0, '5');
+  M.setValue(draft, 'stock', 1, '2');
+  const current = M.catalogFor('count');
+  const next = {
+    ...current,
+    stock: [
+      {...current.stock[1], name:'板腱新名', unit:'斤'},
+      {id:'count-stock-new', name:'牛舌', unit:'包'},
+      current.stock[0],
+    ],
+  };
+  M.configure('count', next);
+  const restored = M.restore(draft, 'count');
+  assert.deepEqual(restored.stock, ['2', '', '5']);
+  assert.deepEqual(restored.stockUnits, ['kg', '包', 'kg']);
+  assert.match(M.report(restored), /板腱新名：2kg/);
+  assert.match(M.report(restored), /缦云吊龙剩余5kg$/);
 });
