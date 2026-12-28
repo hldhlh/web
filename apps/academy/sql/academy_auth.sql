@@ -14,6 +14,9 @@ create table if not exists academy_private.accounts (
   legacy_salt text,
   updated_at timestamptz not null default now()
 );
+alter table academy_private.accounts
+  add column if not exists reset_code_hash text,
+  add column if not exists reset_code_expires_at timestamptz;
 create table if not exists academy_private.sessions (
   user_id text primary key references academy_private.accounts(id),
   token text not null,
@@ -126,7 +129,7 @@ begin
   end if;
   if octet_length(p_data::text) > 8192 then return jsonb_build_object('ok',false,'code','INVALID_REQUEST'); end if;
 
-  if p_action in ('login','register','change_password') then
+  if p_action in ('login','register','change_password','reset_password') then
     if length(name) < 2 or length(name) > 16 or length(device) < 8 or length(coalesce(password,'')) < 1 or length(password) > 128 then
       return jsonb_build_object('ok',false,'code','INVALID_CREDENTIALS');
     end if;
@@ -140,7 +143,7 @@ begin
       return jsonb_build_object('ok',false,'code','RATE_LIMITED');
     end if;
     select * into a from academy_private.accounts where name_key = name for update;
-    event_kind := case p_action when 'change_password' then 'password_change_failed' when 'register' then 'register_failed' else 'login_failed' end;
+    event_kind := case p_action when 'change_password' then 'password_change_failed' when 'reset_password' then 'password_change_failed' when 'register' then 'register_failed' else 'login_failed' end;
     if p_action = 'register' then
       if a.id is not null then
         perform academy_private.record_event(a.id,name,event_kind,'account_exists',device);
@@ -153,7 +156,10 @@ begin
         extensions.crypt(academy_private.fingerprint(password),extensions.gen_salt('bf',12))) returning * into a;
       update academy_private.accounts set profile = profile || jsonb_build_object('id',a.id) where id=a.id returning * into a;
     else
-      if a.id is null or not academy_private.password_matches(a,password) then
+      if a.id is null or not (case when p_action='reset_password' then
+        coalesce(a.reset_code_expires_at > clock_timestamp()
+          and a.reset_code_hash=academy_private.fingerprint(password),false)
+        else academy_private.password_matches(a,password) end) then
         perform academy_private.record_event(a.id,name,event_kind,'invalid_credentials',device);
         return jsonb_build_object('ok',false,'code','INVALID_CREDENTIALS');
       end if;
@@ -162,13 +168,13 @@ begin
         return jsonb_build_object('ok',false,'code','ACCOUNT_BLOCKED');
       end if;
     end if;
-    if p_action = 'change_password' then
+    if p_action in ('change_password','reset_password') then
       if coalesce(length(new_password),0) < 6 or length(new_password) > 128 then
         return jsonb_build_object('ok',false,'code','WEAK_PASSWORD');
       end if;
-      if new_password = password then return jsonb_build_object('ok',false,'code','PASSWORD_UNCHANGED'); end if;
+      if new_password = password or (p_action='reset_password' and academy_private.password_matches(a,new_password)) then return jsonb_build_object('ok',false,'code','PASSWORD_UNCHANGED'); end if;
       update academy_private.accounts set password_hash=extensions.crypt(academy_private.fingerprint(new_password),extensions.gen_salt('bf',12)),
-        legacy_salt=null,updated_at=clock_timestamp() where id=a.id;
+        legacy_salt=null,reset_code_hash=null,reset_code_expires_at=null,updated_at=clock_timestamp() where id=a.id;
       update academy_private.sessions set revoked_at=clock_timestamp(),reason='password_changed' where user_id=a.id and revoked_at is null;
       perform academy_private.record_event(a.id,name,'password_changed','all_sessions_revoked',device);
       return jsonb_build_object('ok',true);
@@ -220,7 +226,7 @@ begin
     select coalesce(jsonb_agg(profile order by name_key),'[]') into rows from academy_private.accounts;
     return jsonb_build_object('ok',true,'users',rows);
   end if;
-  if a.profile->>'role' <> 'manager' then return jsonb_build_object('ok',false,'code','FORBIDDEN'); end if;
+  if a.profile->>'role' is distinct from 'manager' then return jsonb_build_object('ok',false,'code','FORBIDDEN'); end if;
   if p_action = 'events' then
     if coalesce(p_data->>'before','') ~ '^[0-9]{1,18}$' then cursor_id := (p_data->>'before')::bigint; end if;
     select coalesce(jsonb_agg(to_jsonb(e) order by e.id::bigint desc),'[]') into rows from (
@@ -233,6 +239,17 @@ begin
     ) e;
     return jsonb_build_object('ok',true,'events',rows);
   end if;
+  if p_action = 'issue_password_reset' then
+    select * into target from academy_private.accounts where id=p_data->>'targetId' for update;
+    if target.id is null then return jsonb_build_object('ok',false,'code','ACCOUNT_NOT_FOUND'); end if;
+    if target.profile->>'role' is distinct from 'staff' then return jsonb_build_object('ok',false,'code','MANAGER_PROTECTED'); end if;
+    if target.profile->>'access'='blocked' then return jsonb_build_object('ok',false,'code','RESET_TARGET_BLOCKED'); end if;
+    token := encode(extensions.gen_random_bytes(16),'hex');
+    update academy_private.accounts set reset_code_hash=academy_private.fingerprint(token),
+      reset_code_expires_at=clock_timestamp()+interval '15 minutes' where id=target.id;
+    perform academy_private.record_event(a.id,a.name_key,'password_reset_issued',target.name_key,device);
+    return jsonb_build_object('ok',true,'resetCode',token);
+  end if;
   if p_action in ('access','shortcuts') then
     select * into target from academy_private.accounts where id=p_data->>'targetId' for update;
     if target.id is null then return jsonb_build_object('ok',false,'code','ACCOUNT_NOT_FOUND'); end if;
@@ -243,7 +260,10 @@ begin
         'approvedAt',case when p_data->>'access'='full' then to_jsonb(clock_timestamp()) else profile->'approvedAt' end,
         'approvedBy',case when p_data->>'access'='full' then a.profile->'name' else profile->'approvedBy' end),updated_at=clock_timestamp()
         where id=target.id returning * into target;
-      if p_data->>'access'='blocked' then update academy_private.sessions set revoked_at=clock_timestamp(),reason='blocked' where user_id=target.id; end if;
+      if p_data->>'access'='blocked' then
+        update academy_private.accounts set reset_code_hash=null,reset_code_expires_at=null where id=target.id;
+        update academy_private.sessions set revoked_at=clock_timestamp(),reason='blocked' where user_id=target.id;
+      end if;
     else
       if jsonb_typeof(p_data->'permissions') is distinct from 'object' or exists(
         select 1 from unnest(array['notes','jlhcdh','schedule','feedback','dimensions','meat-template']) k

@@ -3411,6 +3411,7 @@
               <div class="tools staff-actions">
                 ${shortcutButton}
                 ${renderStaffGroupEditor(user)}
+                ${Auth.issuePasswordReset && user.role === "staff" && user.access !== "blocked" ? `<button data-act="ops-staff-reset-password" data-id="${escapeHtml(user.id)}">授权重置密码</button>` : ""}
                 ${user.access !== "full" && user.access !== "blocked" ? `<button data-act="ops-staff-auth" data-id="${user.id}" data-access="full">开放全部学习内容</button>` : ""}
                 ${user.access === "full" && user.id !== Auth.session.id ? `<button data-act="ops-staff-auth" data-id="${user.id}" data-access="basic">改为基础权限</button>` : ""}
                 ${user.access !== "blocked" && user.id !== Auth.session.id ? `<button data-act="ops-staff-auth" data-id="${user.id}" data-access="blocked">停用账号</button>` : ""}
@@ -4986,6 +4987,15 @@
         catch (error) { status.textContent = `已暂存，同步失败：${error.message || "请重试"}`; }
         finally { if (dialog.isConnected) { dialog.querySelector("[data-group-cancel]").disabled = false; btn.disabled = false; btn.textContent = "保存"; } }
       })();
+      return;
+    }
+    if (act === "ops-staff-reset-password") {
+      const user = Auth.list().find(item => item.id === btn.dataset.id);
+      if (!user || !Auth.isManager(Auth.session)) return;
+      btn.disabled = true;
+      loadSecurity().then(() => {
+        if (btn.isConnected) window.AcademySecurity.openIssueResetDialog(user, Auth);
+      }).catch(error => alert(error.message)).finally(() => { btn.disabled = false; });
       return;
     }
     if (act === "ops-staff-auth") {

@@ -1,18 +1,18 @@
 window.AcademySecurity = (() => {
   const labels = { login_success:'登录成功',login_failed:'登录失败',session_replaced:'会话被替换',logout:'主动退出',
-    password_changed:'密码已修改',password_change_failed:'改密失败',registered:'账号注册',register_failed:'注册失败',permissions_changed:'权限已修改' };
+    password_changed:'密码已修改',password_reset_issued:'已签发员工重置码',password_change_failed:'改密失败',registered:'账号注册',register_failed:'注册失败',permissions_changed:'权限已修改' };
   const reasons = { invalid_credentials:'姓名或密码不正确',new_device_login:'另一个设备完成了登录',all_sessions_revoked:'旧会话已失效',
     user_requested:'用户主动退出',account_blocked:'账号已停用',account_exists:'账号已存在',access:'账号访问权限',shortcuts:'快捷工具权限' };
   const el = (tag, className, text) => { const node=document.createElement(tag); if(className) node.className=className; if(text!=null) node.textContent=text; return node; };
-  function openPasswordDialog(name = '') {
+  function openPasswordDialog(name = '', reset = false) {
     if (document.querySelector('.security-password-dialog')) return;
     const dialog=el('dialog','security-password-dialog');
     dialog.setAttribute('aria-labelledby','password-dialog-title');
     dialog.innerHTML=`<form class="security-password-form">
-      <header><h2 id="password-dialog-title">更改密码</h2><p>验证当前密码后设置新密码。修改后，各设备需要重新登录。</p></header>
+      <header><h2 id="password-dialog-title">${reset ? '重置密码' : '更改密码'}</h2><p>${reset ? '向店长获取重置码，再设置自己的新密码。' : '验证当前密码后设置新密码。修改后，各设备需要重新登录。'}</p></header>
       <div class="security-password-fields">
         <label>姓名<input name="name" autocomplete="username" maxlength="16" required></label>
-        <label>当前密码<input name="password" type="password" autocomplete="current-password" maxlength="128" required></label>
+        <label>${reset ? '重置码' : '当前密码'}<input name="password" type="password" autocomplete="${reset ? 'off' : 'current-password'}" maxlength="128" required></label>
         <label>新密码<input name="newPassword" type="password" autocomplete="new-password" minlength="6" maxlength="128" placeholder="至少 6 个字符" required></label>
         <label>确认新密码<input name="confirmation" type="password" autocomplete="new-password" minlength="6" maxlength="128" required></label>
       </div>
@@ -34,13 +34,52 @@ window.AcademySecurity = (() => {
       busy=true;submit.disabled=cancel.disabled=true;submit.textContent='正在更新…';status.textContent='';
       try{
         if(!window.AcademyAuth.changePassword)throw new Error('安全登录服务尚未启用，请联系店长');
-        await window.AcademyAuth.changePassword(form.elements.name.value,form.elements.password.value,form.elements.newPassword.value);
+        await window.AcademyAuth.changePassword(form.elements.name.value,reset ? form.elements.password.value.trim() : form.elements.password.value,form.elements.newPassword.value,reset);
         form.reset();complete=true;form.querySelector('.security-password-fields').hidden=true;cancel.hidden=true;
         status.textContent='密码已更新，请使用新密码登录。';submit.textContent='完成';submit.type='button';submit.onclick=()=>dialog.close();
       }catch(error){
         status.textContent=error.message||'暂时无法修改，请稍后重试';
         const field=form.elements.namedItem(error.field);if(field){field.setAttribute('aria-invalid','true');field.focus();}
       }finally{busy=false;submit.disabled=cancel.disabled=false;if(!complete)submit.textContent='更新密码';}
+    };
+    document.body.append(dialog);dialog.showModal();
+  }
+  function openIssueResetDialog(user, auth) {
+    if (document.querySelector('.security-password-dialog')) return;
+    const dialog=el('dialog','security-password-dialog');
+    dialog.setAttribute('aria-labelledby','issue-reset-title');
+    dialog.innerHTML=`<form class="security-password-form">
+      <header><h2 id="issue-reset-title">授权重置密码</h2><p></p></header>
+      <div class="security-password-fields" hidden>
+        <label>重置码<input name="code" readonly autocomplete="off"></label>
+      </div>
+      <p class="security-form-status" role="status"></p>
+      <footer><button type="button" class="ghost" data-close>取消</button><button type="submit" class="primary">生成重置码</button></footer>
+    </form>`;
+    const form=dialog.querySelector('form'), close=form.querySelector('[data-close]');
+    const submit=form.querySelector('[type=submit]'), status=form.querySelector('[role=status]');
+    form.querySelector('header p').textContent=`为「${user.name}」生成一次性重置码，有效期 15 分钟。再次生成会使上一枚重置码失效。`;
+    close.onclick=()=>dialog.close();
+    dialog.addEventListener('cancel',event=>{if(submit.disabled && !submit.hidden)event.preventDefault();});
+    dialog.addEventListener('close',()=>{form.reset();dialog.remove();});
+    form.onsubmit=async event=>{
+      event.preventDefault();
+      if(submit.disabled || submit.hidden)return;
+      submit.disabled=close.disabled=true;
+      status.textContent='正在生成…';
+      try{
+        form.elements.code.value=await auth.issuePasswordReset(user.id);
+        form.querySelector('.security-password-fields').hidden=false;
+        status.textContent='请私下把重置码交给员工，让员工在登录页点「忘记密码」。';
+        submit.hidden=true;
+        close.textContent='完成';
+        form.elements.code.focus();
+        form.elements.code.select();
+      }catch(error){
+        status.textContent=error.message||'暂时无法生成，请重试';
+      }finally{
+        submit.disabled=close.disabled=false;
+      }
     };
     document.body.append(dialog);dialog.showModal();
   }
@@ -119,5 +158,5 @@ window.AcademySecurity = (() => {
     account.onchange=event.onchange=()=>{before=null;load();};refresh.onclick=()=>{before=null;load();};more.onclick=()=>load(true);
     load();
   }
-  return {openPasswordDialog,mountEvents};
+  return {openPasswordDialog,openIssueResetDialog,mountEvents};
 })();

@@ -138,6 +138,23 @@ test('password change uses the server and never broadcasts a password or token',
   assert.ok(!JSON.stringify(f.state.broadcasts).includes('old-token'));
   assert.equal(f.state.calls[0].options.cache,'no-store');
 });
+test('password recovery sends the manager session for issuance and no old password for redemption',async()=>{
+  const f=fixture();
+  const code='0123456789abcdef0123456789abcdef';
+  f.auth.connectRealtime();
+  f.state.reply=async action=>action==='issue_password_reset' ? {ok:true,resetCode:code} : {ok:true};
+  assert.equal(await f.auth.issuePasswordReset('employee-id'),code);
+  const issued=f.state.calls[0];
+  assert.equal(issued.action,'issue_password_reset');
+  assert.equal(issued.data.targetId,'employee-id');
+  assert.equal(issued.data.sessionToken,'old-token');
+  await f.auth.changePassword('测试员工',code,'自设新密码7',true);
+  const redeemed=f.state.calls[1];
+  assert.equal(redeemed.action,'reset_password');
+  assert.deepEqual(redeemed.data,{name:'测试员工',password:code,newPassword:'自设新密码7',deviceId:'device-id'});
+  assert.ok(!JSON.stringify(f.state.broadcasts).includes(code));
+  assert.equal(f.auth.session,null);
+});
 test('login failures do not create a session or claim that the password was changed',async()=>{
   const f=fixture();f.state.reply=async()=>({ok:false,code:'INVALID_CREDENTIALS'});
   await assert.rejects(f.auth.login('测试员工','incorrect'),/姓名或当前密码不正确/);

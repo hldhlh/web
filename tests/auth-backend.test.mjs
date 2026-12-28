@@ -109,6 +109,42 @@ test('protected auth database: credentials, atomic sessions, audit and password 
     assert.equal(result.ok,true); assert.equal(result.user.role,'staff'); assert.equal(result.user.access,'basic');
     assert.equal((await rpc('access',{...creds(result),targetId:'manager',access:'blocked'})).code,'FORBIDDEN');
   });
+  await t.test('only managers issue expiring one-time recovery codes for active employees', async () => {
+    const employeeLogin = await login('新员工','device-new','!a字🙂 7');
+    assert.equal(employeeLogin.ok,true);
+    const targetId = employeeLogin.user.id;
+    const issue = (actor, id=targetId) => rpc('issue_password_reset',{...actor,targetId:id});
+    const reset = (code, newPassword='自设新密码7') => rpc('reset_password',{
+      name:'新员工',password:code,newPassword,deviceId:'device-new'
+    });
+
+    assert.equal((await issue({})).ok,false);
+    assert.equal((await issue(creds(employeeLogin,'device-new'))).code,'FORBIDDEN');
+    assert.equal((await issue(creds(manager,'device-b'),'manager')).code,'MANAGER_PROTECTED');
+    const expired = await issue(creds(manager,'device-b'));
+    assert.match(expired.resetCode,/^[a-f0-9]{32}$/);
+    await db.exec('reset role');
+    await db.query("update academy_private.accounts set reset_code_expires_at=clock_timestamp()-interval '1 second' where id=$1",[targetId]);
+    await db.exec('set role anon');
+    assert.equal((await reset(expired.resetCode)).code,'INVALID_CREDENTIALS');
+
+    const prior = await issue(creds(manager,'device-b'));
+    const issued = await issue(creds(manager,'device-b'));
+    assert.equal(issued.ok,true);
+    assert.notEqual(issued.resetCode,prior.resetCode);
+    assert.ok(!(await rpc('people',creds(manager,'device-b'))).users.some(user => JSON.stringify(user).includes(issued.resetCode)));
+    assert.equal((await login('新员工','device-new',issued.resetCode)).code,'INVALID_CREDENTIALS');
+    assert.equal((await reset(prior.resetCode)).code,'INVALID_CREDENTIALS');
+    assert.equal((await reset(issued.resetCode,'short')).code,'WEAK_PASSWORD');
+    assert.equal((await reset(issued.resetCode)).ok,true);
+    assert.equal((await rpc('verify',creds(employeeLogin,'device-new'))).code,'PASSWORD_CHANGED');
+    assert.equal((await reset(issued.resetCode,'another-password')).code,'INVALID_CREDENTIALS');
+    assert.equal((await login('新员工','device-new','!a字🙂 7')).code,'INVALID_CREDENTIALS');
+    assert.equal((await login('新员工','device-new','自设新密码7')).ok,true);
+    const audit = await rpc('events',{...creds(manager,'device-b'),event:'password_reset_issued'});
+    assert.equal(audit.events.length,3);
+    assert.ok(!JSON.stringify(audit.events).includes(issued.resetCode));
+  });
   await t.test('staff permission changes are enforced and old sessions cannot revive after unblocking', async () => {
     assert.equal((await rpc('access',{...creds(manager),targetId:'staff',access:'blocked'})).ok,true);
     assert.equal((await rpc('verify',creds(staff))).code,'ACCOUNT_BLOCKED');

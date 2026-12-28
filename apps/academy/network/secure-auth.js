@@ -8,7 +8,7 @@ window.AcademySecureAuth = (() => {
     ACCOUNT_NOT_FOUND: '找不到这个账号', ACCOUNT_BLOCKED: '账号已被店长停用',
     RATE_LIMITED: '尝试次数较多，请在 10 分钟后重试', WEAK_PASSWORD: '新密码请使用 6 至 128 个字符',
     PASSWORD_UNCHANGED: '新密码不能与当前密码相同', FORBIDDEN: '只有店长可以查看或管理',
-    MANAGER_PROTECTED: '不能修改店长账号的权限', INVALID_REQUEST: '提交内容有误，请检查后重试',
+    MANAGER_PROTECTED: '不能对店长账号执行此操作', RESET_TARGET_BLOCKED: '请先恢复该员工账号', INVALID_REQUEST: '提交内容有误，请检查后重试',
     SESSION_INVALID: '登录状态已失效，请重新登录', SESSION_REPLACED: '账号已在其他终端登录，本终端已退出',
     SESSION_ENDED: '登录状态已结束，请重新登录', SESSION_EXPIRED: '登录已过期，请重新登录',
     PASSWORD_CHANGED: '密码已修改，请使用新密码登录'
@@ -56,7 +56,9 @@ window.AcademySecureAuth = (() => {
         const result = await response.json();
         if (!result || typeof result.ok !== 'boolean') throw new Error('登录服务响应异常，请稍后重试');
         if (!result.ok) {
-          const error = new Error(messages[result.code] || '操作未完成，请稍后重试');
+          const message = action === 'reset_password' && result.code === 'INVALID_CREDENTIALS'
+            ? '姓名或重置码不正确，重置码也可能已失效' : messages[result.code];
+          const error = new Error(message || '操作未完成，请稍后重试');
           error.code = result.code;
           if (['WEAK_PASSWORD','PASSWORD_UNCHANGED'].includes(result.code)) error.field = action === 'register' ? 'password' : 'newPassword';
           else if (result.code === 'INVALID_CREDENTIALS') error.field = 'password';
@@ -64,9 +66,9 @@ window.AcademySecureAuth = (() => {
         }
         return result;
       } catch (error) {
-        if (controller.signal.aborted || error.name === 'AbortError') throw new Error(action === 'change_password' ? '未收到改密结果，请先尝试用新密码登录，避免重复修改' : '网络响应超时，请稍后重试');
+        if (controller.signal.aborted || error.name === 'AbortError') throw new Error(['change_password','reset_password'].includes(action) ? '未收到改密结果，请先尝试用新密码登录，避免重复修改' : '网络响应超时，请稍后重试');
         if (error.name === 'TypeError') {
-          const message = action === 'change_password'
+          const message = ['change_password','reset_password'].includes(action)
             ? '未收到改密结果，请检查网络后先尝试用新密码登录'
             : '未收到服务响应，请检查网络连接后重试';
           throw new Error(message, { cause: error });
@@ -149,11 +151,11 @@ window.AcademySecureAuth = (() => {
       if (!current) return;
       release = release.then(() => rpc('logout',credentials(current))).then(() => hint('session',current.id)).catch(() => {});
     }
-    async function changePassword(name, password, newPassword) {
+    async function changePassword(name, password, newPassword, reset = false) {
       if (typeof newPassword !== 'string' || [...newPassword].length < 6 || [...newPassword].length > 128) {
         const error = new Error(messages.WEAK_PASSWORD); error.field = 'newPassword'; throw error;
       }
-      const result = await rpc('change_password',{name,password,newPassword,deviceId});
+      const result = await rpc(reset ? 'reset_password' : 'change_password',{name,password,newPassword,deviceId});
       if (session && session.name.normalize('NFKC').trim().toLocaleLowerCase('zh-CN') === name.normalize('NFKC').trim().toLocaleLowerCase('zh-CN')) {
         write(null,messages.PASSWORD_CHANGED);
       }
@@ -165,6 +167,10 @@ window.AcademySecureAuth = (() => {
       const captured = generation;
       try { return await rpc(action,{...credentials(),...data}); }
       catch (error) { invalidate(error,captured); throw error; }
+    }
+    async function issuePasswordReset(targetId) {
+      const result = await privileged('issue_password_reset',{targetId});
+      return result.resetCode;
     }
     async function setAccess(targetId, access) {
       const result = await privileged('access',{targetId,access});
@@ -226,7 +232,7 @@ window.AcademySecureAuth = (() => {
     return {
       ...helpers, get session() { return session; }, secure:true,
       login:(name,password) => authenticate('login',name,password), register:(name,password) => authenticate('register',name,password),
-      logout, changePassword, setAccess, setShortcutAccess, verifySession, pull, ensurePeople, start, connectRealtime, consumeNotice,
+      logout, changePassword, issuePasswordReset, setAccess, setShortcutAccess, verifySession, pull, ensurePeople, start, connectRealtime, consumeNotice,
       get peoplePending() { return peopleTask?.generation === generation ? peopleTask.promise : null; },
       list:() => users, onChange:fn => { listeners.add(fn); return () => listeners.delete(fn); },
       loginEvents:filters => privileged('events',filters || {})

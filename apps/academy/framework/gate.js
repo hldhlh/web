@@ -95,7 +95,7 @@ window.AcademyGate = (() => {
           ${authNotice ? `<div class="auth-kicked" role="alert"><i>!</i><span>${escapeHtml(authNotice)}</span></div>` : ""}
           <p class="auth-message" id="auth-error" role="status" aria-live="polite">${gateMode === "login" ? "使用 Auto Office 账号登录" : "注册后即可使用 Auto Office，完整权限由店长开放"}</p>
           <button class="primary ao-primary gate-submit" id="auth-submit" type="submit"><span>${gateMode === "login" ? "登录" : "注册并进入"}</span><i aria-hidden="true"></i></button>
-          ${gateMode === 'login' ? '<button class="gate-password-link" type="button" data-change-password>更改密码</button>' : ''}
+          ${gateMode === 'login' ? '<button class="gate-password-link" type="button" data-change-password>更改密码</button><button class="gate-password-link" type="button" data-reset-password>忘记密码</button>' : ''}
           <div class="gate-success" aria-hidden="true"><i>✓</i><strong>${gateMode === "login" ? "登录成功" : "注册成功"}</strong><span>正在进入 Auto Office</span></div>
         </form>
       </div>
@@ -107,19 +107,19 @@ window.AcademyGate = (() => {
       gateMode = button.dataset.mode;
       showGate();
     }));
-    form.querySelector("[data-change-password]")?.addEventListener("click", async event => {
+    form.querySelectorAll("[data-change-password], [data-reset-password]").forEach(control => control.addEventListener("click", async event => {
       if (gateBusy) return;
       const button = event.currentTarget;
       button.disabled = true;
       try {
         await loadSecurity();
-        if (form.isConnected && !gateBusy) window.AcademySecurity.openPasswordDialog(form.elements.name.value);
+        if (form.isConnected && !gateBusy) window.AcademySecurity.openPasswordDialog(form.elements.name.value, button.hasAttribute("data-reset-password"));
       } catch (error) {
         if (form.isConnected) form.querySelector("#auth-error").textContent = error.message;
       } finally {
         button.disabled = false;
       }
-    });
+    }));
     const passwordInput = form.elements.password;
     form.querySelector("[data-password-toggle]").addEventListener("click", (event) => {
       const visible = passwordInput.type === "text";
