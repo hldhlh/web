@@ -36,10 +36,9 @@ test('permanent staff deletion requires manager credentials and removes only the
   for (const [id,payload] of progress) {
     await db.query('insert into public.academy_progress(user_id,payload,ts) values ($1,$2,1)', [id,payload]);
   }
-  for (const actor of [target,other]) {
-    await db.query(`insert into academy_private.meat_reports(round_id,actor_id,actor_name,business_date,kind,quantities,report_text,copied_at)
-      values(gen_random_uuid(),$1,$2,current_date,'count','{}','report',clock_timestamp())`, [actor.user.id,actor.user.name]);
-  }
+  await db.exec(`insert into academy_private.meat_reports(round_id,business_date,kind,quantities,report_text,copied_at)
+    values(gen_random_uuid(),current_date,'count','{}','门店报货',clock_timestamp())`);
+  const reportsBefore = (await db.query('select * from academy_private.meat_reports')).rows;
 
   const credentials = actor => ({userId:actor.user.id,sessionToken:actor.sessionToken,deviceId:'test-delete'});
   const remove = async (actor, overrides={}) => (await db.query('select public.academy_delete_staff($1) as result', [{
@@ -54,15 +53,18 @@ test('permanent staff deletion requires manager credentials and removes only the
   assert.equal((await auth('verify',credentials(target))).ok,true);
   await assert.rejects(db.exec("delete from public.academy_progress where user_id='doc:academy/daily-feedback.json:remove'"),/反馈删除标记/);
   await db.exec(`reset role;
-    create function academy_private.fail_report_delete() returns trigger language plpgsql as $$
-    begin raise exception 'test rollback'; end $$;
-    create trigger test_rollback before delete on academy_private.meat_reports
-      for each row execute function academy_private.fail_report_delete();
+    create function academy_private.fail_feedback_delete() returns trigger language plpgsql as $$
+    begin
+      if old.user_id='doc:academy/daily-feedback.json:remove' then raise exception 'test rollback'; end if;
+      return old;
+    end $$;
+    create trigger test_rollback before delete on public.academy_progress
+      for each row execute function academy_private.fail_feedback_delete();
     set role anon;`);
   await assert.rejects(remove(manager),/test rollback/);
   assert.equal((await auth('verify',credentials(target))).ok,true);
   assert.equal((await db.query('select count(*)::int as records from public.academy_progress where user_id=$1',[targetId])).rows[0].records,1);
-  await db.exec('reset role; drop trigger test_rollback on academy_private.meat_reports; set role anon;');
+  await db.exec('reset role; drop trigger test_rollback on public.academy_progress; set role anon;');
   assert.equal((await remove(manager)).ok,true);
   assert.equal((await remove(manager)).code,'ACCOUNT_NOT_FOUND');
   assert.equal((await auth('verify',credentials(target))).code,'SESSION_INVALID');
@@ -84,7 +86,7 @@ test('permanent staff deletion requires manager credentials and removes only the
   const remaining = await db.query(`select
     exists(select 1 from academy_private.accounts where id=$1) as account,
     exists(select 1 from academy_private.sessions where user_id=$1) as session,
-    exists(select 1 from academy_private.login_events where user_id=$1) as logs,
-    (select array_agg(actor_id) from academy_private.meat_reports) as report_owners`,[targetId]);
-  assert.deepEqual(remaining.rows[0],{account:false,session:false,logs:false,report_owners:[otherId]});
+    exists(select 1 from academy_private.login_events where user_id=$1) as logs`,[targetId]);
+  assert.deepEqual(remaining.rows[0],{account:false,session:false,logs:false});
+  assert.deepEqual((await db.query('select * from academy_private.meat_reports')).rows,reportsBefore);
 });

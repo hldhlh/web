@@ -5,15 +5,26 @@
     if (window.parent.AcademyAuth?.secure) host = window.parent;
   } catch {}
   const auth = host?.AcademyAuth;
-  const prefix = "academy-meat-archive-v1:";
+  const prefix = "academy-meat-archive-v2:";
+  const legacyPrefix = "academy-meat-archive-v1:";
   let timer, running, failures = 0;
   const account = () => auth?.canShortcut(auth.session, "meat-template") ? auth.session : null;
-  const scopedPrefix = id => prefix + encodeURIComponent(id) + ":";
-  const keyFor = (id, round) => scopedPrefix(id) + round;
+  const keyFor = round => prefix + round;
   const notify = day => window.dispatchEvent(new CustomEvent("meat-archive-updated", { detail: { day } }));
 
-  function pending(id) {
-    return Object.keys(localStorage).filter(key => key.startsWith(scopedPrefix(id)))
+  function pending() {
+    for (const key of Object.keys(localStorage).filter(key => key.startsWith(legacyPrefix))) {
+      const legacy = JSON.parse(localStorage.getItem(key));
+      if (!legacy?.round_id) continue;
+      const { actor_name, actor_id, ...report } = legacy;
+      const next = keyFor(report.round_id);
+      const current = JSON.parse(localStorage.getItem(next));
+      if (!current || Date.parse(report.copied_at) > Date.parse(current.copied_at)) {
+        localStorage.setItem(next, JSON.stringify(report));
+      }
+      localStorage.removeItem(key);
+    }
+    return Object.keys(localStorage).filter(key => key.startsWith(prefix))
       .map(key => [key, JSON.parse(localStorage.getItem(key))]).filter(([, report]) => report);
   }
   async function request(action, session, data, endpoint = "academy_meat_reports") {
@@ -56,7 +67,7 @@
     const session = account();
     if (running || !session || navigator.onLine === false) return running;
     const work = async () => {
-      for (const [key, report] of pending(session.id)) {
+      for (const [key, report] of pending()) {
         if (account()?.sessionToken !== session.sessionToken) break;
         const result = await request("save", session, { report });
         if (result.ok !== true) throw Error("服务器尚未确认报货记录");
@@ -67,13 +78,13 @@
       }
     };
     running = Promise.resolve().then(() => navigator.locks
-      ? navigator.locks.request(scopedPrefix(session.id), work) : work())
+      ? navigator.locks.request(prefix, work) : work())
       .then(() => { failures = 0; }, () => { failures++; })
       .finally(() => {
         running = null;
         try {
           const current = account();
-          if (current && pending(current.id).length) schedule(failures ? Math.min(30000, 1000 * 2 ** failures) : 0);
+          if (current && pending().length) schedule(failures ? Math.min(30000, 1000 * 2 ** failures) : 0);
         } catch {}
       });
     return running;
@@ -81,10 +92,10 @@
   function queue(report) {
     const session = account();
     if (!session) return false;
-    const key = keyFor(session.id, report.round_id);
+    const key = keyFor(report.round_id);
     const previous = JSON.parse(localStorage.getItem(key));
     const at = Math.max(Date.now(), Date.parse(report.copied_at) || 0, (Date.parse(previous?.copied_at) || 0) + 1);
-    localStorage.setItem(key, JSON.stringify({ ...report, copied_at: new Date(at).toISOString(), actor_name: session.name }));
+    localStorage.setItem(key, JSON.stringify({ ...report, copied_at: new Date(at).toISOString() }));
     notify(report.business_date);
     schedule();
     return true;
@@ -92,7 +103,7 @@
   async function list(day) {
     const session = account();
     if (!session) throw Error("请从 Auto Office 打开报货模版");
-    const local = pending(session.id).map(([, report]) => ({ ...report, pending: true }))
+    const local = pending().map(([, report]) => ({ ...report, pending: true }))
       .filter(report => report.business_date === day).sort((a, b) => b.copied_at.localeCompare(a.copied_at));
     try {
       if (navigator.onLine === false) return { reports: local, reason: "offline" };
@@ -108,7 +119,7 @@
   async function markedDays(from, to) {
     const session = account();
     if (!session) return new Set();
-    const local = new Set(pending(session.id).map(([, report]) => report.business_date)
+    const local = new Set(pending().map(([, report]) => report.business_date)
       .filter(day => day >= from && day <= to));
     if (navigator.onLine === false) return local;
     try {
@@ -125,7 +136,7 @@
   });
   window.addEventListener("storage", event => {
     const session = account();
-    if (!session || !event.key?.startsWith(scopedPrefix(session.id))) return;
+    if (!session || (!event.key?.startsWith(prefix) && !event.key?.startsWith(legacyPrefix))) return;
     const report = JSON.parse(event.newValue || event.oldValue || "null");
     if (report) notify(report.business_date);
     if (event.newValue) schedule();

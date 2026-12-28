@@ -353,7 +353,7 @@
         item.open = open.has(report.round_id);
         const title = document.createElement("summary");
         const text = document.createElement("pre");
-        title.textContent = `${report.business_date} · ${M.workflows[report.kind]?.title || "报货"} · ${report.actor_name}${report.pending ? " · 待同步" : ""}`;
+        title.textContent = `${report.business_date} · ${M.workflows[report.kind]?.title || "报货"}${report.pending ? " · 待同步" : ""}`;
         text.textContent = report.report_text;
         item.append(title, text);
         list.append(item);

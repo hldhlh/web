@@ -31,12 +31,13 @@ test('same report round is updated idempotently and visible to authorized collea
   };
   assert.equal((await rpc('save','first',original)).ok,true);
   const updated = {...original,report_text:'吊龙：3kg',copied_at:'2026-09-09T00:00:01Z'};
-  assert.equal((await rpc('save','first',updated)).ok,true);
+  assert.equal((await rpc('save','second',updated)).ok,true);
   assert.equal((await rpc('save','first',original)).ok,true);
   const {reports} = await rpc('list','second');
   assert.equal(reports.length,1);
   assert.equal(reports[0].report_text,'吊龙：3kg');
-  assert.equal(reports[0].actor_name,'盘点员');
+  assert.equal('actor_name' in reports[0],false);
+  assert.equal('actor_id' in reports[0],false);
   assert.equal(reports[0].store,'缦云店');
   const previous = {...original, round_id:'c8f8bc38-3664-4e3c-b483-ab3ee01f7b3d', business_date:'2026-09-08'};
   assert.equal((await rpc('save','first',previous)).ok,true);
@@ -80,4 +81,27 @@ test('same report round is updated idempotently and visible to authorized collea
   const noUnit = {...custom, revision:3, catalog:{stock:[{id:'count-stock-new',name:'牛舌',unit:'无单位'}],orders:[]}};
   assert.equal((await catalogRpc('save','second',noUnit)).catalog.stock[0].unit,'无单位');
 
+});
+
+test('legacy store report rows survive migration without personal fields', async t => {
+  const db = new PGlite({extensions:{pgcrypto}});
+  t.after(() => db.close());
+  await db.exec('create role anon; create role authenticated;');
+  await db.exec(readFileSync('apps/academy/sql/academy_auth.sql','utf8'));
+  await db.exec(`
+    create table academy_private.meat_reports (
+      round_id uuid not null, actor_id text not null, actor_name text not null,
+      business_date date not null, kind text not null, quantities jsonb not null,
+      report_text text not null, copied_at timestamptz not null, store text not null,
+      primary key (actor_id, round_id)
+    );
+    insert into academy_private.meat_reports values
+      ('95ba0bc5-a427-4b3f-ad3c-37588afc50a3','former-employee','已离职员工','2026-09-09','count',
+        '{"stock":[]}','门店报货','2026-09-09T00:00:00Z','缦云店');`);
+  const reportQuery = "select to_jsonb(r)-'actor_id'-'actor_name' as report from academy_private.meat_reports r";
+  const original = (await db.query(reportQuery)).rows;
+  const migration = readFileSync('apps/academy/sql/academy_meat_reports.sql','utf8');
+  await db.exec(migration);
+  await db.exec(migration);
+  assert.deepEqual((await db.query('select to_jsonb(r) as report from academy_private.meat_reports r')).rows,original);
 });

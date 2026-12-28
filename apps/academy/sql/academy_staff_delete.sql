@@ -1,4 +1,4 @@
--- Apply after academy_auth.sql, academy_progress.sql and academy_meat_reports.sql.
+-- Apply after academy_auth.sql and academy_progress.sql.
 -- If the feedback edit trigger is enabled, apply the current academy_feedback_edit.sql too.
 begin;
 create table if not exists academy_private.deleted_staff (id_hash text primary key);
@@ -92,7 +92,6 @@ begin
     where p.user_id like 'doc:academy/content.json:%'
       and p.payload is distinct from academy_private.strip_deleted_staff_profiles(p.payload);
 
-  delete from academy_private.meat_reports where actor_id=employee.id;
   delete from academy_private.login_events where user_id=employee.id
     or (user_id is null and account_name=employee.name_key)
     or (event='password_reset_issued' and reason=employee.name_key);

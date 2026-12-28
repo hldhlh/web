@@ -100,7 +100,7 @@ window.AcademySecurity = (() => {
     const cancel=form.querySelector('[data-cancel]'), submit=form.querySelector('[type=submit]');
     const status=form.querySelector('[role=status]');
     const nameField=form.elements.confirmedName, passwordField=form.elements.managerPassword;
-    form.querySelector('header p').textContent=`将永久删除「${user.name}」的账号、个人设置、学习和登录记录，以及本人提交的日报和反馈。此操作无法撤销。`;
+    form.querySelector('header p').textContent=`将永久删除「${user.name}」的账号、个人设置、学习和登录记录，以及本人提交的反馈。门店报货记录会保留。此操作无法撤销。`;
     cancel.onclick=()=>dialog.close();
     dialog.addEventListener('cancel',event=>{if(submit.disabled)event.preventDefault();});
     dialog.addEventListener('close',()=>{form.reset();dialog.remove();});

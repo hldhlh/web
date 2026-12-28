@@ -2,16 +2,24 @@
 begin;
 create table if not exists academy_private.meat_reports (
   store text not null default '缦云店' check (store = '缦云店'),
-  round_id uuid not null,
-  actor_id text not null,
-  actor_name text not null,
+  round_id uuid primary key,
   business_date date not null,
   kind text not null check (kind in ('count','arrival','morning','tangtian')),
   quantities jsonb not null,
   report_text text not null,
-  copied_at timestamptz not null,
-  primary key (actor_id, round_id)
+  copied_at timestamptz not null
 );
+-- Upgrade existing archives without deleting report rows. A duplicate round ID
+-- aborts the transaction instead of overwriting either historical record.
+do $migration$
+begin
+  if exists (select 1 from information_schema.columns
+    where table_schema='academy_private' and table_name='meat_reports' and column_name='actor_id') then
+    alter table academy_private.meat_reports drop constraint meat_reports_pkey,
+      add primary key (round_id), drop column actor_id, drop column actor_name;
+  end if;
+end
+$migration$;
 create index if not exists meat_reports_date_idx on academy_private.meat_reports (business_date desc, copied_at desc);
 alter table academy_private.meat_reports enable row level security;
 revoke all on academy_private.meat_reports from public, anon, authenticated;
@@ -63,7 +71,7 @@ begin
         return jsonb_build_object('error','invalid_date');
       end;
     end if;
-    select coalesce(jsonb_agg(to_jsonb(r) - 'actor_id' order by r.business_date desc, r.copied_at desc, r.round_id), '[]'::jsonb) into result
+    select coalesce(jsonb_agg(to_jsonb(r) order by r.business_date desc, r.copied_at desc, r.round_id), '[]'::jsonb) into result
     from (select * from academy_private.meat_reports
           where filter_day is null or business_date = filter_day
           order by business_date desc, copied_at desc, round_id
@@ -79,11 +87,11 @@ begin
     return jsonb_build_object('error','invalid_report');
   end if;
   insert into academy_private.meat_reports as existing
-    (round_id,actor_id,actor_name,business_date,kind,quantities,report_text,copied_at)
-  values ((report->>'round_id')::uuid,actor->>'id',actor->>'name',(report->>'business_date')::date,
+    (round_id,business_date,kind,quantities,report_text,copied_at)
+  values ((report->>'round_id')::uuid,(report->>'business_date')::date,
     report->>'kind', report->'quantities', report->>'report_text', (report->>'copied_at')::timestamptz)
-  on conflict (actor_id,round_id) do update set
-    actor_name = excluded.actor_name, quantities = excluded.quantities,
+  on conflict (round_id) do update set
+    quantities = excluded.quantities,
     report_text = excluded.report_text, copied_at = excluded.copied_at
   where existing.business_date = excluded.business_date and existing.kind = excluded.kind
     and existing.copied_at < excluded.copied_at;
