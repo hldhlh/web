@@ -61,3 +61,5 @@
 @media(max-width:600px){.security-password-dialog{padding:20px;padding-bottom:max(20px,env(safe-area-inset-bottom))}.security-event-filters{gap:8px}.security-event-summary{padding:14px 12px;gap:10px;grid-template-columns:34px minmax(0,1fr) 12px}.security-device-icon{width:34px;height:38px;border-radius:10px}.security-event-expanded{padding:4px 16px 16px}.security-event-meta time{margin-left:0}}
 @media(prefers-contrast:more){.security-event-status,.security-events-footnote,.security-event-result,.security-event-meta,.security-event-facts dt,.security-region-source{color:var(--text)}.security-password-dialog,.security-event-list{border-color:var(--text)}}
 @media(prefers-reduced-motion:reduce){.security-event-chevron{transition:none}}
+
+.security-password-form .primary.security-delete-button{background:var(--bad);color:var(--surface)}

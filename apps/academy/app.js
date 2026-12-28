@@ -3415,6 +3415,7 @@
                 ${user.access !== "full" && user.access !== "blocked" ? `<button data-act="ops-staff-auth" data-id="${user.id}" data-access="full">开放全部学习内容</button>` : ""}
                 ${user.access === "full" && user.id !== Auth.session.id ? `<button data-act="ops-staff-auth" data-id="${user.id}" data-access="basic">改为基础权限</button>` : ""}
                 ${user.access !== "blocked" && user.id !== Auth.session.id ? `<button data-act="ops-staff-auth" data-id="${user.id}" data-access="blocked">停用账号</button>` : ""}
+                ${Auth.deleteStaff && user.role === "staff" ? `<button data-act="ops-staff-delete" data-id="${escapeHtml(user.id)}">永久删除员工</button>` : ""}
                 ${user.access === "blocked" ? `<button data-act="ops-staff-auth" data-id="${user.id}" data-access="basic">恢复账号</button>` : ""}
               </div>
             </div>
@@ -4987,6 +4988,22 @@
         catch (error) { status.textContent = `已暂存，同步失败：${error.message || "请重试"}`; }
         finally { if (dialog.isConnected) { dialog.querySelector("[data-group-cancel]").disabled = false; btn.disabled = false; btn.textContent = "保存"; } }
       })();
+      return;
+    }
+    if (act === "ops-staff-delete") {
+      const user = Auth.list().find(item => item.id === btn.dataset.id);
+      if (!user || !Auth.isManager(Auth.session)) return;
+      btn.disabled = true;
+      loadSecurity().then(() => {
+        if (!btn.isConnected) return;
+        window.AcademySecurity.openDeleteStaffDialog(user, Auth, () => {
+          delete DATA.staffDirectory?.profiles?.[user.id];
+          delete DATA.taskBoard?.staffGroups?.[user.id];
+          saveOpsStore();
+          refreshBackgroundView();
+          ContentSync.pull().catch(() => {});
+        });
+      }).catch(error => alert(error.message)).finally(() => { btn.disabled = false; });
       return;
     }
     if (act === "ops-staff-reset-password") {

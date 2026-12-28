@@ -17,7 +17,13 @@ begin
     if tg_op = 'DELETE' then return old; end if;
     return new;
   end if;
-  if tg_op = 'DELETE' then raise exception '请使用反馈删除标记'; end if;
+  if tg_op = 'DELETE' then
+    if exists (select 1 from academy_private.deleted_staff
+      where id_hash=academy_private.fingerprint(old.payload#>>'{value,createdBy,id}')) then
+      return old;
+    end if;
+    raise exception '请使用反馈删除标记';
+  end if;
   verified := public.academy_auth('verify', jsonb_build_object(
     'userId', headers->>'x-academy-user-id',
     'sessionToken', headers->>'x-academy-session-token'));

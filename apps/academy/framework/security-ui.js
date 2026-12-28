@@ -1,7 +1,7 @@
 window.AcademySecurity = (() => {
   const labels = { login_success:'登录成功',login_failed:'登录失败',session_replaced:'会话被替换',logout:'主动退出',
-    password_changed:'密码已修改',password_reset_issued:'已签发员工重置码',password_change_failed:'改密失败',registered:'账号注册',register_failed:'注册失败',permissions_changed:'权限已修改' };
-  const reasons = { invalid_credentials:'姓名或密码不正确',new_device_login:'另一个设备完成了登录',all_sessions_revoked:'旧会话已失效',
+    password_changed:'密码已修改',password_reset_issued:'已签发员工重置码',staff_deleted:'已删除员工',staff_delete_rejected:'删除员工验证失败',password_change_failed:'改密失败',registered:'账号注册',register_failed:'注册失败',permissions_changed:'权限已修改' };
+  const reasons = { staff_data_removed:'已清除员工资料',invalid_manager_password:'店长密码不正确',invalid_credentials:'姓名或密码不正确',new_device_login:'另一个设备完成了登录',all_sessions_revoked:'旧会话已失效',
     user_requested:'用户主动退出',account_blocked:'账号已停用',account_exists:'账号已存在',access:'账号访问权限',shortcuts:'快捷工具权限' };
   const el = (tag, className, text) => { const node=document.createElement(tag); if(className) node.className=className; if(text!=null) node.textContent=text; return node; };
   function openPasswordDialog(name = '', reset = false) {
@@ -83,6 +83,60 @@ window.AcademySecurity = (() => {
     };
     document.body.append(dialog);dialog.showModal();
   }
+  function openDeleteStaffDialog(user, auth, onDeleted) {
+    if (document.querySelector('.security-password-dialog')) return;
+    const dialog=el('dialog','security-password-dialog');
+    dialog.setAttribute('aria-labelledby','delete-staff-title');
+    dialog.innerHTML=`<form class="security-password-form">
+      <header><h2 id="delete-staff-title">永久删除员工</h2><p></p></header>
+      <div class="security-password-fields" hidden>
+        <label>输入员工姓名<input name="confirmedName" autocomplete="off" disabled required></label>
+        <label>店长密码<input name="managerPassword" type="password" autocomplete="current-password" maxlength="128" disabled required></label>
+      </div>
+      <p class="security-form-status" role="status"></p>
+      <footer><button type="button" class="ghost" data-cancel>取消</button><button type="submit" class="primary">继续</button></footer>
+    </form>`;
+    const form=dialog.querySelector('form'), fields=form.querySelector('.security-password-fields');
+    const cancel=form.querySelector('[data-cancel]'), submit=form.querySelector('[type=submit]');
+    const status=form.querySelector('[role=status]');
+    const nameField=form.elements.confirmedName, passwordField=form.elements.managerPassword;
+    form.querySelector('header p').textContent=`将永久删除「${user.name}」的账号、个人设置、学习和登录记录，以及本人提交的日报和反馈。此操作无法撤销。`;
+    cancel.onclick=()=>dialog.close();
+    dialog.addEventListener('cancel',event=>{if(submit.disabled)event.preventDefault();});
+    dialog.addEventListener('close',()=>{form.reset();dialog.remove();});
+    form.onsubmit=async event=>{
+      event.preventDefault();
+      if(submit.disabled)return;
+      if(fields.hidden){
+        fields.hidden=false;
+        nameField.disabled=passwordField.disabled=false;
+        submit.textContent='永久删除';
+        submit.classList.add('security-delete-button');
+        nameField.focus();
+        return;
+      }
+      if(nameField.value!==user.name){
+        status.textContent='请输入要删除的员工姓名。';
+        nameField.focus();
+        return;
+      }
+      submit.disabled=cancel.disabled=true;
+      status.textContent='正在删除…';
+      try{
+        await auth.deleteStaff(user.id,nameField.value,passwordField.value);
+      }catch(error){
+        passwordField.value='';
+        status.textContent=error.message||'删除未确认，请刷新员工列表后核对。';
+        passwordField.focus();
+        return;
+      }finally{
+        submit.disabled=cancel.disabled=false;
+      }
+      dialog.close();
+      onDeleted();
+    };
+    document.body.append(dialog);dialog.showModal();
+  }
   function mountEvents(container,auth,initialRequest) {
     let before=null,busy=false,revision=0;
     const root=el('section','security-events');
@@ -158,5 +212,5 @@ window.AcademySecurity = (() => {
     account.onchange=event.onchange=()=>{before=null;load();};refresh.onclick=()=>{before=null;load();};more.onclick=()=>load(true);
     load();
   }
-  return {openPasswordDialog,openIssueResetDialog,mountEvents};
+  return {openPasswordDialog,openIssueResetDialog,openDeleteStaffDialog,mountEvents};
 })();

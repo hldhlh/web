@@ -17,6 +17,12 @@ create table if not exists academy_private.accounts (
 alter table academy_private.accounts
   add column if not exists reset_code_hash text,
   add column if not exists reset_code_expires_at timestamptz;
+-- Keep only an irreversible account-ID marker so stale offline writes cannot restore deleted data.
+create table if not exists academy_private.deleted_staff (
+  id_hash text primary key
+);
+alter table academy_private.deleted_staff enable row level security;
+
 create table if not exists academy_private.sessions (
   user_id text primary key references academy_private.accounts(id),
   token text not null,

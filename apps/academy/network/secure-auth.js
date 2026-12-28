@@ -11,7 +11,8 @@ window.AcademySecureAuth = (() => {
     MANAGER_PROTECTED: '不能对店长账号执行此操作', RESET_TARGET_BLOCKED: '请先恢复该员工账号', INVALID_REQUEST: '提交内容有误，请检查后重试',
     SESSION_INVALID: '登录状态已失效，请重新登录', SESSION_REPLACED: '账号已在其他终端登录，本终端已退出',
     SESSION_ENDED: '登录状态已结束，请重新登录', SESSION_EXPIRED: '登录已过期，请重新登录',
-    PASSWORD_CHANGED: '密码已修改，请使用新密码登录'
+    PASSWORD_CHANGED: '密码已修改，请使用新密码登录',
+    INVALID_MANAGER_PASSWORD: '店长密码不正确', CONFIRMATION_MISMATCH: '员工姓名不匹配'
   };
   const sessionErrors = new Set(['SESSION_INVALID','SESSION_REPLACED','SESSION_ENDED','SESSION_EXPIRED','PASSWORD_CHANGED','ACCOUNT_BLOCKED']);
   const read = (storage, key, fallback) => { try { return JSON.parse(storage.getItem(key) || 'null') ?? fallback; } catch { return fallback; } };
@@ -38,7 +39,7 @@ window.AcademySecureAuth = (() => {
     }
     function consumeNotice() { const text = sessionStorage.getItem(NOTICE_KEY) || ''; sessionStorage.removeItem(NOTICE_KEY); return text; }
     function credentials(current = session) { return { userId: current?.id, sessionToken: current?.sessionToken, sessionVersion: current?.sessionVersion, deviceId }; }
-    async function rpc(action, data = {}) {
+    async function rpc(action, data = {}, endpoint = 'academy_auth') {
       const cfg = window.ACADEMY_CONFIG;
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(new DOMException('Request timed out', 'TimeoutError')),20000);
@@ -46,11 +47,11 @@ window.AcademySecureAuth = (() => {
         // Only verify/people are replayable reads; login and other mutations
         // use the selected trusted route exactly once, even after a lost reply.
         const request = window.APP_NETWORK?.request || window.fetch.bind(window);
-        const response = await request(`${cfg.url}/rest/v1/rpc/academy_auth`, {
+        const response = await request(`${cfg.url}/rest/v1/rpc/${endpoint}`, {
           method:'POST', cache:'no-store', signal:controller.signal,
           ...(window.APP_NETWORK?.request ? { appNetworkSelectedRoute:true, appNetworkReadOnly:['verify','people'].includes(action) } : {}),
           headers:{ apikey:cfg.key, Authorization:`Bearer ${cfg.key}`, 'Content-Type':'application/json' },
-          body:JSON.stringify({ p_action:action, p_data:data })
+          body:JSON.stringify(endpoint === 'academy_auth' ? { p_action:action, p_data:data } : { p_data:data })
         });
         if (!response.ok) throw new Error('登录服务暂时不可用，请稍后重试');
         const result = await response.json();
@@ -163,14 +164,21 @@ window.AcademySecureAuth = (() => {
       hint('accounts');
       return result;
     }
-    async function privileged(action, data) {
+    async function privileged(action, data, endpoint) {
       const captured = generation;
-      try { return await rpc(action,{...credentials(),...data}); }
+      try { return await rpc(action,{...credentials(),...data},endpoint); }
       catch (error) { invalidate(error,captured); throw error; }
     }
     async function issuePasswordReset(targetId) {
       const result = await privileged('issue_password_reset',{targetId});
       return result.resetCode;
+    }
+    async function deleteStaff(targetId, confirmedName, managerPassword) {
+      await privileged('delete_staff',{targetId,confirmedName,managerPassword},'academy_delete_staff');
+      if (peopleTask) await peopleTask.promise.catch(() => {});
+      users = users.filter(user => user.id !== targetId);
+      try { localStorage.setItem(PEOPLE_KEY, JSON.stringify(users)); } catch (_) {}
+      hint('accounts',targetId);
     }
     async function setAccess(targetId, access) {
       const result = await privileged('access',{targetId,access});
@@ -232,7 +240,7 @@ window.AcademySecureAuth = (() => {
     return {
       ...helpers, get session() { return session; }, secure:true,
       login:(name,password) => authenticate('login',name,password), register:(name,password) => authenticate('register',name,password),
-      logout, changePassword, issuePasswordReset, setAccess, setShortcutAccess, verifySession, pull, ensurePeople, start, connectRealtime, consumeNotice,
+      logout, changePassword, issuePasswordReset, deleteStaff, setAccess, setShortcutAccess, verifySession, pull, ensurePeople, start, connectRealtime, consumeNotice,
       get peoplePending() { return peopleTask?.generation === generation ? peopleTask.promise : null; },
       list:() => users, onChange:fn => { listeners.add(fn); return () => listeners.delete(fn); },
       loginEvents:filters => privileged('events',filters || {})

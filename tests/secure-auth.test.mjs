@@ -17,7 +17,7 @@ function fixture(verifyOnLoad = false){
   const window={ACADEMY_CONFIG:{url:'https://example.invalid',key:'public-key'},navigator:{onLine:true},
     addEventListener:(k,fn)=>{state.events[k]=fn;},
     AcademyStore:{poll:()=>({stop(){}}),channel:(_,callbacks)=>{handlers=callbacks;return {send:x=>state.broadcasts.push(x)};}},
-    fetch:async(url,options)=>{const {p_action,p_data}=JSON.parse(options.body);state.calls.push({action:p_action,data:p_data,options});return {ok:true,json:()=>state.reply(p_action,p_data)};}};
+    fetch:async(url,options)=>{const {p_action,p_data}=JSON.parse(options.body);state.calls.push({url,action:p_action,data:p_data,options});return {ok:true,json:()=>state.reply(p_action,p_data)};}};
   const document={hidden:false,addEventListener:(k,fn)=>{state.events[k]=fn;}};
   vm.runInNewContext(source,{window,document,sessionStorage,localStorage,crypto:webcrypto,AbortController,setTimeout,clearTimeout,setInterval:()=>1});
   return {window,auth:window.AcademySecureAuth.create({}, {verifyOnLoad}),state,user,document,sessionStorage,handlers:()=>handlers};
@@ -154,6 +154,19 @@ test('password recovery sends the manager session for issuance and no old passwo
   assert.deepEqual(redeemed.data,{name:'测试员工',password:code,newPassword:'自设新密码7',deviceId:'device-id'});
   assert.ok(!JSON.stringify(f.state.broadcasts).includes(code));
   assert.equal(f.auth.session,null);
+});
+test('staff deletion sends the confirmation and manager password only to the authenticated deletion request',async()=>{
+  const f=fixture();
+  f.auth.connectRealtime();
+  await f.auth.deleteStaff(f.user.id,f.user.name,'manager-password');
+  const call=f.state.calls[0];
+  assert.match(call.url,/\/rpc\/academy_delete_staff$/);
+  assert.equal(call.data.sessionToken,'old-token');
+  assert.equal(call.data.targetId,f.user.id);
+  assert.equal(call.data.confirmedName,f.user.name);
+  assert.equal(call.data.managerPassword,'manager-password');
+  assert.equal(call.options.cache,'no-store');
+  assert.ok(!JSON.stringify(f.state.broadcasts).includes('manager-password'));
 });
 test('login failures do not create a session or claim that the password was changed',async()=>{
   const f=fixture();f.state.reply=async()=>({ok:false,code:'INVALID_CREDENTIALS'});
