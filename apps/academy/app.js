@@ -3315,7 +3315,11 @@
         directory: DATA.staffDirectory, records: new WeakMap()
       };
     }
-    const people = Auth.list().sort((a, b) => Number(a.access !== "basic") - Number(b.access !== "basic") || a.name.localeCompare(b.name, "zh"));
+    const people = [...Auth.list()].sort((a, b) =>
+      Number(a.access === "blocked") - Number(b.access === "blocked") ||
+      Number(a.access !== "basic") - Number(b.access !== "basic") ||
+      a.name.localeCompare(b.name, "zh")
+    );
     const pending = people.filter((user) => user.access === "basic" && user.role !== "manager").length;
     const tasksByStage = staffSummaries.tasks;
     const total = DATA.lessons.length + DATA.exams.length;
