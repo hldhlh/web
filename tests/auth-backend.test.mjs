@@ -94,17 +94,18 @@ test('protected auth database: credentials, atomic sessions, audit and password 
     assert.equal((await rpc('delete_events',creds(manager))).code,'INVALID_REQUEST');
   });
   await t.test('password change verifies the old password and revokes all prior sessions', async () => {
-    assert.equal((await rpc('change_password',{name:'测试员工',password:'wrong',newPassword:'new-password-strong',deviceId:'device-staff'})).code,'INVALID_CREDENTIALS');
+    assert.equal((await rpc('change_password',{name:'测试员工',password:'wrong',newPassword:'!a字🙂 7',deviceId:'device-staff'})).code,'INVALID_CREDENTIALS');
     assert.equal((await rpc('change_password',{name:'测试员工',password:'old-password',newPassword:'short',deviceId:'device-staff'})).code,'WEAK_PASSWORD');
-    assert.equal((await rpc('change_password',{name:'测试员工',password:'old-password',newPassword:'new-password-strong',deviceId:'device-staff'})).ok,true);
+    assert.equal((await rpc('change_password',{name:'测试员工',password:'old-password',newPassword:'!a字🙂 7',deviceId:'device-staff'})).ok,true);
     assert.equal((await rpc('verify',creds(staff))).code,'PASSWORD_CHANGED');
     assert.equal((await login('测试员工','device-staff')).code,'INVALID_CREDENTIALS');
-    staff = await login('测试员工','device-staff','new-password-strong');
+    staff = await login('测试员工','device-staff','!a字🙂 7');
     assert.equal(staff.ok,true);
     assert.ok((await rpc('events',{...creds(manager),event:'password_changed'})).events.length);
   });
   await t.test('registration never permits self-assignment of manager privileges', async () => {
-    const result = await rpc('register',{name:'新员工',password:'new-password-strong',deviceId:'device-new',role:'manager',access:'full'});
+    assert.equal((await rpc('register',{name:'新员工',password:'short',deviceId:'device-new'})).code,'WEAK_PASSWORD');
+    const result = await rpc('register',{name:'新员工',password:'!a字🙂 7',deviceId:'device-new',role:'manager',access:'full'});
     assert.equal(result.ok,true); assert.equal(result.user.role,'staff'); assert.equal(result.user.access,'basic');
     assert.equal((await rpc('access',{...creds(result),targetId:'manager',access:'blocked'})).code,'FORBIDDEN');
   });

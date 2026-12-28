@@ -146,7 +146,7 @@ begin
         perform academy_private.record_event(a.id,name,event_kind,'account_exists',device);
         return jsonb_build_object('ok',false,'code','ACCOUNT_EXISTS');
       end if;
-      if length(password) < 10 then return jsonb_build_object('ok',false,'code','WEAK_PASSWORD'); end if;
+      if length(password) < 6 then return jsonb_build_object('ok',false,'code','WEAK_PASSWORD'); end if;
       insert into academy_private.accounts(id,name_key,profile,password_hash)
       values(gen_random_uuid()::text,name,jsonb_build_object('name',trim(normalize(p_data->>'name',NFKC)),
         'role','staff','access','basic','createdAt',clock_timestamp(),'shortcutAccess','{}'::jsonb),
@@ -163,7 +163,7 @@ begin
       end if;
     end if;
     if p_action = 'change_password' then
-      if coalesce(length(new_password),0) < 10 or length(new_password) > 128 then
+      if coalesce(length(new_password),0) < 6 or length(new_password) > 128 then
         return jsonb_build_object('ok',false,'code','WEAK_PASSWORD');
       end if;
       if new_password = password then return jsonb_build_object('ok',false,'code','PASSWORD_UNCHANGED'); end if;

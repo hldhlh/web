@@ -6,7 +6,7 @@ window.AcademySecureAuth = (() => {
     AUTH_NOT_READY: '安全登录服务尚未启用，请联系店长',
     INVALID_CREDENTIALS: '姓名或当前密码不正确', ACCOUNT_EXISTS: '这个姓名已经注册，请直接登录',
     ACCOUNT_NOT_FOUND: '找不到这个账号', ACCOUNT_BLOCKED: '账号已被店长停用',
-    RATE_LIMITED: '尝试次数较多，请在 10 分钟后重试', WEAK_PASSWORD: '新密码请使用 10 至 128 个字符',
+    RATE_LIMITED: '尝试次数较多，请在 10 分钟后重试', WEAK_PASSWORD: '新密码请使用 6 至 128 个字符',
     PASSWORD_UNCHANGED: '新密码不能与当前密码相同', FORBIDDEN: '只有店长可以查看或管理',
     MANAGER_PROTECTED: '不能修改店长账号的权限', INVALID_REQUEST: '提交内容有误，请检查后重试',
     SESSION_INVALID: '登录状态已失效，请重新登录', SESSION_REPLACED: '账号已在其他终端登录，本终端已退出',
@@ -150,7 +150,7 @@ window.AcademySecureAuth = (() => {
       release = release.then(() => rpc('logout',credentials(current))).then(() => hint('session',current.id)).catch(() => {});
     }
     async function changePassword(name, password, newPassword) {
-      if (typeof newPassword !== 'string' || [...newPassword].length < 10 || [...newPassword].length > 128) {
+      if (typeof newPassword !== 'string' || [...newPassword].length < 6 || [...newPassword].length > 128) {
         const error = new Error(messages.WEAK_PASSWORD); error.field = 'newPassword'; throw error;
       }
       const result = await rpc('change_password',{name,password,newPassword,deviceId});

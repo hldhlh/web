@@ -130,11 +130,11 @@ test('explicit logout wins over a pending login',async()=>{
 });
 test('password change uses the server and never broadcasts a password or token',async()=>{
   const f=fixture();f.auth.connectRealtime();
-  await assert.rejects(f.auth.changePassword('测试员工','old','short'),/10 至 128/);
+  await assert.rejects(f.auth.changePassword('测试员工','old','short'),/6 至 128/);
   assert.equal(f.state.calls.length,0);
-  await f.auth.changePassword('测试员工','old','new-password-strong');
+  await f.auth.changePassword('测试员工','old','!a字🙂 7');
   assert.equal(f.state.calls[0].action,'change_password');assert.equal(f.auth.session,null);
-  assert.ok(!JSON.stringify(f.state.broadcasts).includes('new-password-strong'));
+  assert.ok(!JSON.stringify(f.state.broadcasts).includes('!a字🙂 7'));
   assert.ok(!JSON.stringify(f.state.broadcasts).includes('old-token'));
   assert.equal(f.state.calls[0].options.cache,'no-store');
 });

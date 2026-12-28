@@ -13,8 +13,8 @@ window.AcademySecurity = (() => {
       <div class="security-password-fields">
         <label>姓名<input name="name" autocomplete="username" maxlength="16" required></label>
         <label>当前密码<input name="password" type="password" autocomplete="current-password" maxlength="128" required></label>
-        <label>新密码<input name="newPassword" type="password" autocomplete="new-password" minlength="10" maxlength="128" placeholder="至少 10 个字符" required></label>
-        <label>确认新密码<input name="confirmation" type="password" autocomplete="new-password" minlength="10" maxlength="128" required></label>
+        <label>新密码<input name="newPassword" type="password" autocomplete="new-password" minlength="6" maxlength="128" placeholder="至少 6 个字符" required></label>
+        <label>确认新密码<input name="confirmation" type="password" autocomplete="new-password" minlength="6" maxlength="128" required></label>
       </div>
       <p class="security-form-status" role="status" aria-live="polite"></p>
       <footer><button type="button" class="ghost" data-cancel>取消</button><button type="submit" class="primary">更新密码</button></footer>
