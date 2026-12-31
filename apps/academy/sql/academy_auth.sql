@@ -33,6 +33,16 @@ create table if not exists academy_private.sessions (
   revoked_at timestamptz,
   reason text
 );
+-- Keep only the dates needed to establish trust, independent of audit retention.
+create table if not exists academy_private.device_usage (
+  user_id text references academy_private.accounts(id) on delete cascade,
+  device_hash text,
+  active_days date[] not null default '{}',
+  login_days date[] not null default '{}',
+  trusted boolean generated always as (cardinality(active_days)>=7 and cardinality(login_days)>=2) stored,
+  primary key(user_id,device_hash)
+);
+alter table academy_private.device_usage enable row level security;
 create table if not exists academy_private.login_events (
   id bigint generated always as identity primary key,
   occurred_at timestamptz not null default clock_timestamp(),
@@ -115,6 +125,38 @@ begin
 end;
 $$;
 
+-- Caller holds the account lock and has checked the password or device session.
+create or replace function academy_private.note_usage(uid text, dh text, explicit_login boolean)
+returns boolean language plpgsql set search_path = '' as $$
+declare
+  today date := (clock_timestamp() at time zone 'Asia/Shanghai')::date;
+  d academy_private.device_usage;
+begin
+  select * into d from academy_private.device_usage where user_id=uid and device_hash=dh;
+  if not found then
+    -- Older audit rows contain only a truncated fingerprint. Import successful
+    -- login dates only after authenticating the device, never failed attempts.
+    select coalesce(array_agg(distinct (occurred_at at time zone 'Asia/Shanghai')::date),'{}')
+      into d.login_days from academy_private.login_events
+      where user_id=uid and device_fingerprint=left(dh,16) and source='server' and event='login_success';
+    d.active_days := d.login_days[1:7];
+    d.login_days := d.login_days[1:2];
+  elsif d.trusted then return true;
+  end if;
+  if cardinality(d.active_days)<7 and not today=any(d.active_days) then
+    d.active_days := array_append(d.active_days,today);
+  end if;
+  if explicit_login and cardinality(d.login_days)<2 and not today=any(d.login_days) then
+    d.login_days := array_append(d.login_days,today);
+  end if;
+  insert into academy_private.device_usage(user_id,device_hash,active_days,login_days)
+    values(uid,dh,d.active_days,d.login_days)
+    on conflict(user_id,device_hash) do update set active_days=excluded.active_days,login_days=excluded.login_days
+    returning trusted into d.trusted;
+  return d.trusted;
+end;
+$$;
+
 -- One narrow RPC boundary. Every privileged action revalidates a private session.
 -- SECURITY DEFINER is necessary because API roles have no access to the private schema.
 create or replace function public.academy_auth(p_action text, p_data jsonb default '{}') returns jsonb
@@ -125,6 +167,7 @@ declare
   password text := p_data->>'password'; new_password text := p_data->>'newPassword';
   device text := left(coalesce(p_data->>'deviceId',''),128);
   h jsonb := coalesce(nullif(current_setting('request.headers', true), ''), '{}')::jsonb;
+  device_trusted boolean;
   ip text; token text; rows jsonb; failure text; event_kind text; cursor_id bigint;
 begin
   if p_action = 'health' then
@@ -203,8 +246,10 @@ begin
         version=previous.version+1,issued_at=clock_timestamp(),expires_at=clock_timestamp()+interval '30 days',revoked_at=null,reason=null
       returning * into s;
     end if;
+    device_trusted := academy_private.note_usage(a.id,s.device_hash,p_action='login');
     perform academy_private.record_event(a.id,name,case when p_action='register' then 'registered' else 'login_success' end,'',device);
-    return jsonb_build_object('ok',true,'user',a.profile,'sessionToken',token,'sessionVersion',s.version::text);
+    return jsonb_build_object('ok',true,'user',a.profile,'sessionToken',token,'sessionVersion',s.version::text,
+      'deviceTrusted',device_trusted);
   end if;
 
   -- Lock the account before its session for every mutation; old logout cannot erase a new login.
@@ -217,6 +262,12 @@ begin
   elsif s.expires_at <= now() then failure := 'SESSION_EXPIRED'; end if;
   if failure is not null then return jsonb_build_object('ok',false,'code',failure); end if;
 
+  if p_action = 'device_activity' then
+    if s.device_hash<>academy_private.fingerprint(device) then
+      return jsonb_build_object('ok',false,'code','INVALID_REQUEST');
+    end if;
+    return jsonb_build_object('ok',true,'deviceTrusted',academy_private.note_usage(a.id,s.device_hash,false));
+  end if;
   if p_action = 'verify' then return jsonb_build_object('ok',true,'user',a.profile,'sessionVersion',s.version::text); end if;
   if p_action = 'logout' then
     -- Same-browser logins share a token, but each explicit login advances its version.

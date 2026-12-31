@@ -28,7 +28,7 @@ test('protected auth database: credentials, atomic sessions, audit and password 
   const creds = (result,deviceId='device-a') => ({userId:result.user.id,sessionToken:result.sessionToken,sessionVersion:result.sessionVersion,deviceId});
   let manager, staff;
   await t.test('anonymous callers cannot read or edit credentials, sessions, logs or import accounts', async () => {
-    for (const table of ['accounts','sessions','login_events','settings']) {
+    for (const table of ['accounts','sessions','login_events','settings','device_usage']) {
       await assert.rejects(db.query(`select * from academy_private.${table}`),/permission denied/);
     }
     await assert.rejects(db.query("select academy_private.import_accounts('{\"users\":[]}'::jsonb)"),/permission denied/);
@@ -165,4 +165,43 @@ test('protected auth database: credentials, atomic sessions, audit and password 
   await db.exec('reset role;');
   const accounts = (await db.query('select password_hash,legacy_salt from academy_private.accounts')).rows;
   assert.ok(accounts.every(a=>a.legacy_salt===null && a.password_hash.startsWith('$2')));
+});
+
+test('device trust needs seven active dates and two password login dates for the same account and browser', async t=>{
+  const db=new PGlite({extensions:{pgcrypto}});
+  t.after(()=>db.close());
+  await db.exec('create role anon; create role authenticated;');
+  await db.exec(migration);
+  await db.exec('update academy_private.settings set enabled=true');
+  const rpc=async(action,data)=>(await db.query('select public.academy_auth($1,$2::jsonb) as r',[action,JSON.stringify(data)])).rows[0].r;
+  const user={name:'新成员',password:'valid-password',deviceId:'browser-one'};
+  const first=await rpc('register',user);
+  assert.equal(first.deviceTrusted,false);
+  const login=await rpc('login',user);
+  assert.equal(login.deviceTrusted,false);
+  assert.equal((await rpc('login',user)).deviceTrusted,false);
+  const active={userId:first.user.id,sessionToken:login.sessionToken,deviceId:user.deviceId};
+  assert.equal((await rpc('device_activity',{...active,deviceId:'browser-two'})).code,'INVALID_REQUEST');
+  const stats=async()=> (await db.query('select cardinality(active_days) as days,cardinality(login_days) as logins from academy_private.device_usage')).rows[0];
+  assert.deepEqual(await stats(),{days:1,logins:1});
+  const today="(now() at time zone 'Asia/Shanghai')::date";
+  await db.exec(`update academy_private.device_usage set active_days=array(select ${today}-i from generate_series(1,6) i),login_days=array[${today}-6]`);
+  await rpc('verify',active);
+  assert.deepEqual(await stats(),{days:6,logins:1});
+  assert.equal((await rpc('device_activity',active)).deviceTrusted,false);
+  assert.deepEqual(await stats(),{days:7,logins:1});
+  assert.equal((await rpc('login',user)).deviceTrusted,true);
+  assert.equal((await rpc('register',{...user,name:'另一成员'})).deviceTrusted,false);
+  assert.equal((await rpc('login',{...user,deviceId:'browser-two'})).deviceTrusted,false);
+  await db.exec('delete from academy_private.login_events');
+  assert.equal((await rpc('login',user)).deviceTrusted,true);
+  await db.exec(`insert into academy_private.login_events(user_id,event,device_fingerprint,occurred_at)
+    select user_id,'login_success',left(academy_private.fingerprint('old-browser'),16),now()-i*interval '1 day'
+    from academy_private.sessions cross join generate_series(1,5) i where user_id=(select id from academy_private.accounts where name_key='新成员')`);
+  const old={...user,deviceId:'old-browser'};
+  const sixth=await rpc('login',old);
+  assert.equal(sixth.deviceTrusted,false);
+  await db.exec(`update academy_private.device_usage set active_days=array(select ${today}-i from generate_series(1,6) i)
+    where device_hash=academy_private.fingerprint('old-browser')`);
+  assert.equal((await rpc('device_activity',{...active,sessionToken:sixth.sessionToken,deviceId:old.deviceId})).deviceTrusted,true);
 });

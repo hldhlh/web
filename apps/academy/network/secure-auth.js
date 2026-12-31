@@ -124,6 +124,21 @@ window.AcademySecureAuth = (() => {
       return pull();
     }
     function hint(event, userId) { channel?.send({type:'broadcast',event,payload:{userId}}); }
+    // Local time only suppresses duplicate reports. The server assigns the date.
+    const usageDay = () => Math.floor((Date.now() + 8 * 3600000) / 86400000);
+    let usage = null;
+    function recordActivity(event) {
+      if (!event.isTrusted || document.hidden || !session || authentication || window.navigator?.onLine === false) return;
+      if (usage?.generation === generation && (usage.trusted || usage.day === usageDay() || usage.retryAt > Date.now())) return;
+      const entry = usage = { generation, retryAt:Date.now()+60000 };
+      rpc('device_activity',credentials()).then(result => {
+        entry.trusted = result.deviceTrusted === true;
+        entry.day = usageDay();
+      }).catch(() => {}); // Retry on a later interaction without interrupting work.
+    }
+    for (const type of ['pointerdown','keydown','wheel']) {
+      document.addEventListener(type,recordActivity,{capture:true,passive:true});
+    }
     function authenticate(action, name, password) {
       if (authentication) return authentication;
       // Retire reads from the previous login before starting a new one.
@@ -134,6 +149,7 @@ window.AcademySecureAuth = (() => {
         // Explicit logout while a slow login is in flight must win.
         if (generation !== captured) throw new Error('登录状态已变化，请重试');
         write({ ...result.user, sessionToken:result.sessionToken, sessionVersion:result.sessionVersion, deviceId });
+        usage = { generation, day:usageDay(), trusted:result.deviceTrusted === true };
         // A login completed while the app bundle was loading has already
         // authenticated this session. Do not immediately repeat the RPC.
         if (verifyOnLoad && !started) initialCheck = { generation, promise: Promise.resolve(true), at: Date.now() };
@@ -241,6 +257,7 @@ window.AcademySecureAuth = (() => {
       ...helpers, get session() { return session; }, secure:true,
       login:(name,password) => authenticate('login',name,password), register:(name,password) => authenticate('register',name,password),
       logout, changePassword, issuePasswordReset, deleteStaff, setAccess, setShortcutAccess, verifySession, pull, ensurePeople, start, connectRealtime, consumeNotice,
+      get deviceTrusted() { return Boolean(session && usage?.generation === generation && usage.trusted); },
       get peoplePending() { return peopleTask?.generation === generation ? peopleTask.promise : null; },
       list:() => users, onChange:fn => { listeners.add(fn); return () => listeners.delete(fn); },
       loginEvents:filters => privileged('events',filters || {})

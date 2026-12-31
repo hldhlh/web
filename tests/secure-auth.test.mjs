@@ -224,3 +224,19 @@ test('workbench startup can finish after verification while people refresh in th
   assert.equal(f.auth.peoplePending, null);
   assert.equal(f.auth.list()[0].id, f.user.id);
 });
+test('only visible user interaction reports activity once per day, never session checks',async()=>{
+  const f=fixture();
+  f.state.reply=async action=>({ok:true,user:f.user,deviceTrusted:action==='device_activity'});
+  await f.auth.verifySession();
+  f.state.events.pointerdown({isTrusted:false});
+  f.document.hidden=true;
+  f.state.events.keydown({isTrusted:true});
+  assert.deepEqual(f.state.calls.map(c=>c.action),['verify']);
+  f.document.hidden=false;
+  f.state.events.pointerdown({isTrusted:true});
+  f.state.events.wheel({isTrusted:true});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(f.auth.deviceTrusted,true);
+  assert.deepEqual(f.state.calls.map(c=>c.action),['verify','device_activity']);
+  assert.equal(f.state.calls[1].data.deviceId,'device-id');
+});
